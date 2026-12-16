@@ -4,8 +4,7 @@ R package and code to reproduce the simulation studies and the application in
 
 > Mozdzen, A., Wertz, T., Cremaschi, A., Kastner, G. and De Iorio, M. *Repulsion on the Simplex: Quantum Spectra and Bayesian Mixtures* (submitted).
 
-The package fits Gaussian mixtures with Jacobi–Dirichlet (JDir) weights and,
-optionally, Gaussian-ensemble (GE) repulsive locations, with a random number of
+The package fits Gaussian mixtures with Jacobi–Dirichlet (JDir) weights and Gaussian-ensemble (GE) repulsive locations, with a random number of
 components.
 
 ## Setup
