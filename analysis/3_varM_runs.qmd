@@ -10,7 +10,7 @@ execute:
   message: false
 ---
 
-Runs for Section 6.4, on the datasets of Section 6.3 (`results/fixedM/datasets.rds`).
+Runs for Section 6.4, on the datasets of Section 6.3 (`analysis/results/fixedM/datasets.rds`).
 Every chain is saved as its own rds file and skipped if the file exists. With
 `pilot <- TRUE` only the pilot runs (Gaussian clusters, 3 sd, replicate 1,
 both profiles); its chains are part of the full design and are reused.
@@ -35,8 +35,8 @@ devtools::load_all(pkg_root, quiet = TRUE)
 
 pilot <- FALSE
 
-fixedM_dir <- file.path(pkg_root, "analysis", "simstudy", "results", "fixedM")
-results_dir <- file.path(pkg_root, "analysis", "simstudy", "results", "varM")
+fixedM_dir <- file.path(pkg_root, "analysis", "results", "fixedM")
+results_dir <- file.path(pkg_root, "analysis", "results", "varM")
 fits_dir <- file.path(results_dir, "fits")
 dir.create(fits_dir, recursive = TRUE, showWarnings = FALSE)
 

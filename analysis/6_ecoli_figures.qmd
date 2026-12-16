@@ -10,9 +10,9 @@ execute:
   message: false
 ---
 
-Reads the finished chains of `ecoli_site_signal.qmd` (D = 2, the gamma = 3
+Reads the finished chains of `5_ecoli_runs.qmd` (D = 2, the gamma = 3
 bump cross-check left out) and writes several versions of each figure to
-`analysis/application/results/ecoli_site_signal/figures_paper/`, to choose
+`analysis/results/ecoli/figures_paper/`, to choose
 from. Every JDir is compared with Dir(1), matched by chain (same start and
 seed). The JDirs are grouped by r: r = 2 and r = 8 (elicited), r* (oracle).
 
@@ -22,8 +22,7 @@ library(dplyr)
 
 pkg_root <- rprojroot::find_package_root_file()
 devtools::load_all(pkg_root, quiet = TRUE)      # rjdir for the prior figures
-app_dir <- file.path(pkg_root, "analysis", "application")
-results_dir <- file.path(app_dir, "results", "ecoli_site_signal")
+results_dir <- file.path(pkg_root, "analysis", "results", "ecoli")
 figures_dir <- file.path(results_dir, "figures_paper")
 dir.create(figures_dir, recursive = TRUE, showWarnings = FALSE)
 
@@ -42,7 +41,7 @@ theme_set(theme_minimal(base_size = 10))
 
 ```{r data}
 # true profile of the five site x signal groups
-ecoli <- read.csv(file.path(app_dir, "data", "ecoli_full.csv"))
+ecoli <- read.csv(file.path(pkg_root, "analysis", "data", "ecoli_full.csv"))
 group_of_label <- c(cp = "cp", im = "im", imU = "im_signal", imS = "im_signal", imL = "im_signal",
                     pp = "pp", om = "om_all", omL = "om_all")
 groups <- unname(group_of_label[ecoli$site])

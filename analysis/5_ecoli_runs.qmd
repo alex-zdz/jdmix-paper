@@ -27,13 +27,13 @@ Priors: Dir(0.1), Dir(1), Dir(3), Dir(5), Dir(10); elicited JDir(1 + gamma r, ga
 r = 2 and 8 and gamma = 1, 2, 3, 5, 10; JDir(1 + gamma r*, gamma, r*) with
 gamma = 1, 2, 3, 5, 10 on the five-group profile. JDir(3, 1, 2) is compared with Dir(3), every other
 JDir with Dir(1). Two asymmetric Dirichlet priors on the true profile are run
-with M = 5 fixed (report only, shown in `ecoli_site_signal_figures.qmd`).
+with M = 5 fixed (report only, shown in `6_ecoli_figures.qmd`).
 Priors with gamma >= 5 use the bump sampler for the
 weights (3 steps per iteration) and chains of 20,000 burn-in and 20,000 saved
 iterations; the gamma = 3 priors are rerun with the bump sampler as a
 cross-check. $M - 1 \sim \text{Poisson}(4)$, so that $E(M) = 5$, and $r^\ast$ is
 taken from the five groups. Chains are saved
-in `analysis/application/results/ecoli_site_signal[_D3]/fits/`, figures in
+in `analysis/results/ecoli[_D3]/fits/`, figures in
 `.../figures/` (nothing goes into the Overleaf folder).
 
 ```{r setup}
@@ -47,8 +47,7 @@ devtools::load_all(pkg_root, quiet = TRUE)
 dims <- params$dims
 pilot <- FALSE                  # TRUE: chains 1 and 6 at zeta = 1 only (reused by the full run)
 
-app_dir <- file.path(pkg_root, "analysis", "application")
-results_dir <- file.path(app_dir, "results", if (dims == 2) "ecoli_site_signal" else "ecoli_site_signal_D3")
+results_dir <- file.path(pkg_root, "analysis", "results", if (dims == 2) "ecoli" else "ecoli_D3")
 fits_dir <- file.path(results_dir, "fits")
 figures_dir <- file.path(results_dir, "figures")
 dir.create(fits_dir, recursive = TRUE, showWarnings = FALSE)
@@ -83,7 +82,7 @@ theme_set(theme_minimal(base_size = 10))
 ```
 
 ```{r data}
-ecoli <- read.csv(file.path(app_dir, "data", "ecoli_full.csv"))
+ecoli <- read.csv(file.path(pkg_root, "analysis", "data", "ecoli_full.csv"))
 group_of_label <- c(cp = "cp", im = "im", imU = "im_signal", imS = "im_signal", imL = "im_signal",
                     pp = "pp", om = "om_all", omL = "om_all")
 ecoli$group <- unname(group_of_label[ecoli$site])
@@ -340,7 +339,7 @@ for (i in seq_len(nrow(design))) {
   result <- tryCatch(readRDS(job$file), error = function(e) NULL)   # a file still being written
   if (is.null(result)) next
   M_a <- result$M_a_draws
-  if (job$fixed_M) next          # asymmetric Dirichlet chains only enter ecoli_site_signal_figures.qmd
+  if (job$fixed_M) next          # asymmetric Dirichlet chains only enter 6_ecoli_figures.qmd
   if (job$check) {               # cross-check chains only enter the cross-check section
     check_rows[[length(check_rows) + 1]] <- data.frame(prior = job$prior, zeta = job$zeta, chain = job$chain,
                                                        w1_bump = result$w1_mean, M_a_mean_bump = mean(M_a))

@@ -33,9 +33,9 @@ library(dplyr)
 library(parallel)
 
 pkg_root <- rprojroot::find_package_root_file()
-fixedM_dir <- file.path(pkg_root, "analysis", "simstudy", "results", "fixedM")
-varM_dir <- file.path(pkg_root, "analysis", "simstudy", "results", "varM")
-ecoli_dir <- file.path(pkg_root, "analysis", "application", "results", "ecoli_site_signal")
+fixedM_dir <- file.path(pkg_root, "analysis", "results", "fixedM")
+varM_dir <- file.path(pkg_root, "analysis", "results", "varM")
+ecoli_dir <- file.path(pkg_root, "analysis", "results", "ecoli")
 figures_dir <- file.path(pkg_root, "overleaf", "paper", "figures", "suppmat")
 dir.create(figures_dir, recursive = TRUE, showWarnings = FALSE)
 

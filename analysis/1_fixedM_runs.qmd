@@ -13,7 +13,7 @@ execute:
 Runs for Section 6.3, on the design of `jdir_skewed_grid`. Every chain is
 saved as its own rds file and skipped if the file exists, so the file can be
 re-rendered after an interruption (the Gaussian chains of the previous version
-are reused). The figures are made in `analysis/paper/fixedM_figures.qmd`.
+are reused). The figures are made in `2_fixedM_figures.qmd`.
 
 - **Data**: $M = 4$ clusters, centres on the spiral with consecutive centres
   $s$ sd apart, unit covariances, data standardised. Gaussian clusters, and
@@ -44,7 +44,7 @@ library(parallel)
 pkg_root <- rprojroot::find_package_root_file()
 devtools::load_all(pkg_root, quiet = TRUE)
 
-results_dir <- file.path(pkg_root, "analysis", "simstudy", "results", "fixedM")
+results_dir <- file.path(pkg_root, "analysis", "results", "fixedM")
 fits_dir <- file.path(results_dir, "fits")
 dir.create(fits_dir, recursive = TRUE, showWarnings = FALSE)
 

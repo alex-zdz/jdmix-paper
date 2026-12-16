@@ -16,24 +16,26 @@ only; the qmd files load it with `devtools::load_all()` and also use `rprojroot`
 
 ## Reproducing the results
 
-Render the files in this order (Quarto). The run files are long: they use
-`parallel::mclapply()` on all but two cores (no parallelisation on Windows) and
-save one result file per chain, so an interrupted render resumes where it stopped.
+Render the qmd files in `analysis/` with Quarto, in the order of their numbers:
 
-| Paper | Runs | Figures and numbers |
-|---|---|---|
-| Section 6.3 (fixed M) | `analysis/simstudy/fixedM_runs.qmd` | `analysis/paper/fixedM_figures.qmd` |
-| Section 6.4 (variable M) | `analysis/simstudy/varM_runs.qmd` | `analysis/paper/varM_figures.qmd` |
-| Section 6.5 (E. coli) | `analysis/application/ecoli_site_signal.qmd` | `analysis/application/ecoli_site_signal_figures.qmd` |
-| Supplementary Material | (uses the runs above) | `analysis/paper/suppmat_figures.qmd` |
+| File | Paper |
+|---|---|
+| `1_fixedM_runs.qmd`, `2_fixedM_figures.qmd` | Section 6.3 (fixed M) |
+| `3_varM_runs.qmd`, `4_varM_figures.qmd` | Section 6.4 (variable M) |
+| `5_ecoli_runs.qmd`, `6_ecoli_figures.qmd` | Section 6.5 (E. coli) |
+| `7_suppmat_figures.qmd` | Supplementary Material |
 
-Run 6.3 before 6.4, since 6.4 reuses its datasets. The figures (PDF) and the
-numbers quoted in the text are written to `overleaf/paper/`, the folder of the
-paper's LaTeX source, which is created if it does not exist.
+The run files are long: they use `parallel::mclapply()` on all but two cores
+(no parallelisation on Windows) and save one file per chain in
+`analysis/results/`, so an interrupted render resumes where it stopped.
+Files 2, 4 and 7 write the figures (PDF) and the numbers quoted in the text to
+`overleaf/paper/`, the folder of the paper's LaTeX source, which is created if
+it does not exist. The figures of Section 6.5 are written to
+`analysis/results/ecoli/`.
 
 The E. coli data (Nakai, 1996, UCI Machine Learning Repository,
 https://doi.org/10.24432/C5388M, CC BY 4.0; Horton and Nakai, 1996) are in
-`analysis/application/data/ecoli_full.csv`.
+`analysis/data/ecoli_full.csv`.
 
 ## Code and paper notation
 
