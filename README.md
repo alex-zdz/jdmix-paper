@@ -14,6 +14,10 @@ Clone the repository and open R in its folder. The package itself needs base R
 only; the qmd files load it with `devtools::load_all()` and also use `rprojroot`,
 `ggplot2`, `dplyr`, `patchwork` and `knitr`, rendered with Quarto.
 
+The results in the paper were computed with R 4.6.2 on Ubuntu 22.04, Quarto
+1.10.19, devtools 2.5.2, rprojroot 2.1.1, ggplot2 4.0.3, dplyr 1.2.1,
+patchwork 1.3.2 and knitr 1.52.
+
 ## Reproducing the results
 
 Render the qmd files in `analysis/` with Quarto, in the order of their numbers:
