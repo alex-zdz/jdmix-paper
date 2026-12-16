@@ -1,0 +1,767 @@
+---
+title: "Section 6.3 figures: fixed M"
+format:
+  html:
+    embed-resources: true
+    toc: true
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+Reads the results of `analysis/simstudy/fixedM_runs.qmd` and writes the
+figures (PDF) and the numbers quoted in the text (`\newcommand`s) into the
+local Overleaf folder (nothing is committed):
+
+- `overleaf/paper/figures/simstudy_fixedM/fig63_*.pdf`
+- `overleaf/paper/sections/simstudy_fixedM_numbers.tex`
+
+The paper uses the near-mode JDir with gamma = 2 and the
+concentrated Dir on the true mode (mass 21 steep, 57 shallow), which are equally
+spread. The less concentrated versions (Dir with mass 10, JDir with small
+gamma) appear only in the last section (report only). Prior names in the runs
+are renamed in the setup chunk; all legends show the parameters.
+
+```{r setup}
+library(ggplot2)
+library(patchwork)
+library(dplyr)
+
+pkg_root <- rprojroot::find_package_root_file()
+devtools::load_all(pkg_root, quiet = TRUE)
+
+results_dir <- file.path(pkg_root, "analysis", "simstudy", "results", "fixedM")
+figures_dir <- file.path(pkg_root, "overleaf", "paper", "figures", "simstudy_fixedM")
+numbers_file <- file.path(pkg_root, "overleaf", "paper", "sections", "simstudy_fixedM_numbers.tex")
+dir.create(figures_dir, recursive = TRUE, showWarnings = FALSE)
+dir.create(dirname(numbers_file), recursive = TRUE, showWarnings = FALSE)
+
+datasets <- readRDS(file.path(results_dir, "datasets.rds"))
+summary_table <- readRDS(file.path(results_dir, "summary.rds"))
+# names in the runs -> names here: "Dir(true mode)" is the concentrated Dir used in the paper
+run_prior <- summary_table$prior
+summary_table$prior[run_prior == "Dir(true mode)"] <- "Dir(true mode, mass 10)"
+summary_table$prior[run_prior == "Dir(true mode, matched)"] <- "Dir(true mode)"
+summary_table$prior[run_prior == "JDir(true mode, matched)"] <- "JDir(true mode, small gamma)"
+r_star <- readRDS(file.path(results_dir, "r_star.rds"))
+# the runs call the second profile "flat"; the paper calls it "shallow"
+summary_table$profile[summary_table$profile == "flat"] <- "shallow"
+r_star$profile[r_star$profile == "flat"] <- "shallow"
+
+M <- 4
+shapes <- c("Gaussian", "skewed")
+profiles <- c("steep", "shallow")
+true_profiles <- list(steep = c(0.60, 0.25, 0.10, 0.05), shallow = c(0.45, 0.30, 0.17, 0.08))
+true_mode_mass <- c(steep = 21, shallow = 57)      # Dir(true mode) in the paper, as concentrated as JDir(true mode, 2)
+true_mode_mass_old <- 10                           # Dir(true mode, mass 10), report only
+near_mode_gamma <- 2                               # gamma of JDir(true mode, 2)
+near_mode_gamma_small <- c(steep = 0.85, shallow = 0.38)  # JDir(true mode, small gamma), as spread as the mass-10 Dir, report only
+skew_shape <- 10
+scatter_profile <- "steep"                # profile shown in the scatterplots
+showcase_rep <- 1                         # dataset shown in the scatterplots
+data_separations <- c(2.5, 3, 3.5, 4.5)   # columns of the scatterplots
+n_prior <- 20000                          # prior draws per violin
+violin_separation <- 3                    # dataset shown in the posterior violins (Fig. 3d)
+
+paper_priors <- c("Dir(0.1)", "Dir(1)", "Dir(true mode)", "JDir(3, 1, 2)", "JDir(9, 1, 8)",
+                  "JDir(true mode, 2)")
+prior_levels <- c(paper_priors, "Dir(true mode, mass 10)", "JDir(true mode, small gamma)")
+prior_colours <- setNames(c("#dfc27d", "grey60", "#8c510a", "#9ecae1", "#4292c6", "#08306b",
+                            "#bf812d", "#35978f"), prior_levels)
+
+# legend labels per profile: the parameters of each prior (the true-mode priors differ by profile)
+prior_labels <- list()
+for (profile in profiles) {
+  w_true <- true_profiles[[profile]]
+  r <- r_star$r_star[r_star$profile == profile]
+  alpha <- 1 + true_mode_mass[[profile]] * M * w_true
+  alpha_old <- 1 + true_mode_mass_old * M * w_true
+  gamma_small <- near_mode_gamma_small[[profile]]
+  prior_labels[[profile]] <- c(
+    "Dir(0.1)" = "Dir(0.1)",
+    "Dir(1)" = "Dir(1) (uniform)",
+    "Dir(true mode)" = paste0("Dir(", paste(signif(alpha, 3), collapse = ", "), ") (true mode)"),
+    "Dir(true mode, mass 10)" = paste0("Dir(", paste(signif(alpha_old, 3), collapse = ", "), ") (true mode)"),
+    "JDir(3, 1, 2)" = "JDir(3, 1) (r = 2, steep)",
+    "JDir(9, 1, 8)" = "JDir(9, 1) (r = 8, shallow)",
+    "JDir(true mode, 2)" = paste0("JDir(", signif(1 + near_mode_gamma * r, 3), ", ", near_mode_gamma,
+                                  ") (r = ", r, ", near mode)"),
+    "JDir(true mode, small gamma)" = paste0("JDir(", signif(1 + gamma_small * r, 3), ", ", gamma_small,
+                                            ") (r = ", r, ", near mode)"))
+}
+profile_colours <- c(steep = "#08306b", shallow = "#9ecae1")
+
+theme_set(theme_minimal(base_size = 10))
+
+# W1 per dataset: mean over the two chains; reduction against Dir(1) with the same locations
+per_dataset_all <- summary_table |>
+  group_by(shape, profile, separation, rep, prior, locations) |>
+  summarise(w1 = mean(w1_mean), ari = mean(ari_mean), .groups = "drop")
+reference <- per_dataset_all[per_dataset_all$prior == "Dir(1)",
+                             c("shape", "profile", "separation", "rep", "locations", "w1")]
+names(reference)[6] <- "w1_dir1"
+per_dataset_all <- merge(per_dataset_all, reference, by = c("shape", "profile", "separation", "rep", "locations"))
+per_dataset_all$reduction <- per_dataset_all$w1_dir1 - per_dataset_all$w1     # above 0: better than Dir(1)
+per_dataset_all$prior <- factor(per_dataset_all$prior, levels = prior_levels)
+per_dataset_all$profile <- factor(per_dataset_all$profile, levels = profiles)
+per_dataset_all$shape <- factor(per_dataset_all$shape, levels = shapes)
+# the paper figures and numbers use the original six priors only
+per_dataset <- per_dataset_all[per_dataset_all$prior %in% paper_priors, ]
+per_dataset$prior <- factor(as.character(per_dataset$prior), levels = paper_priors)
+```
+
+# Fig. 1: true profiles and data
+
+Left: the two true profiles. Right: Gaussian (top) and skewed (bottom)
+clusters, `r scatter_profile` profile, replicate `r showcase_rep`; contours of
+each cluster's true density.
+
+```{r fig-data}
+#| fig-width: 12
+#| fig-height: 6.5
+bar_df <- data.frame(profile = factor(rep(profiles, each = M), levels = profiles),
+                     rank = rep(1:M, length(profiles)), weight = unlist(true_profiles[profiles]))
+bar <- ggplot(bar_df, aes(factor(rank), weight, fill = profile)) +
+  geom_col(position = position_dodge(0.8), width = 0.75) +
+  scale_fill_manual(values = profile_colours) +
+  labs(x = "rank (largest first)", y = "true weight", fill = "profile") +
+  theme(legend.position = "bottom")
+
+delta <- skew_shape / sqrt(1 + skew_shape^2)
+skew_mean <- delta * sqrt(2 / pi)
+skew_sd <- sqrt(1 - 2 * delta^2 / pi)
+scatter_rows <- list()
+for (shape in shapes) {
+  scatter_df <- NULL
+  contour_df <- NULL
+  for (separation in data_separations) {
+    prefix <- if (shape == "Gaussian") scatter_profile else paste0("skewed_", scatter_profile)
+    data <- datasets[[sprintf("%s_s%.2f_rep%02d", prefix, separation, showcase_rep)]]
+    label <- paste(separation, "sd")
+    scatter_df <- rbind(scatter_df, data.frame(y1 = data$y[, 1], y2 = data$y[, 2],
+                                               cluster = factor(data$true_z), separation = label))
+    grid <- expand.grid(y1 = seq(min(data$y[, 1]) - 1, max(data$y[, 1]) + 1, length.out = 150),
+                        y2 = seq(min(data$y[, 2]) - 1, max(data$y[, 2]) + 1, length.out = 150))
+    for (k in 1:M) {
+      direction <- data$directions[k, ]
+      normal <- c(-direction[2], direction[1])
+      along <- (grid$y1 - data$centres[k, 1]) * direction[1] + (grid$y2 - data$centres[k, 2]) * direction[2]
+      across <- (grid$y1 - data$centres[k, 1]) * normal[1] + (grid$y2 - data$centres[k, 2]) * normal[2]
+      if (shape == "skewed" && k < M) {
+        x <- skew_mean + skew_sd * along        # back to the unstandardised skew-normal scale
+        density_along <- skew_sd * 2 * dnorm(x) * pnorm(skew_shape * x)
+      } else {
+        density_along <- dnorm(along)
+      }
+      contour_df <- rbind(contour_df, data.frame(grid, cluster = factor(k), separation = label,
+                                                 density = density_along * dnorm(across)))
+    }
+  }
+  scatter_df$separation <- factor(scatter_df$separation, levels = paste(data_separations, "sd"))
+  contour_df$separation <- factor(contour_df$separation, levels = paste(data_separations, "sd"))
+  scatter_rows[[shape]] <- ggplot(scatter_df, aes(y1, y2, colour = cluster)) +
+    geom_point(size = 0.4, alpha = 0.4) +
+    geom_contour(data = contour_df, aes(z = density, group = cluster),
+                 breaks = c(0.01, 0.04, 0.1), linewidth = 0.4) +
+    scale_colour_viridis_d(end = 0.9, guide = "none") +
+    facet_wrap(~ separation, nrow = 1) +
+    coord_equal() +
+    labs(title = shape, x = NULL, y = NULL)
+}
+p <- bar + (scatter_rows[["Gaussian"]] / scatter_rows[["skewed"]]) +
+  plot_layout(widths = c(1, length(data_separations)))
+ggsave(file.path(figures_dir, "fig63_data.pdf"), p, width = 12, height = 6.5, device = cairo_pdf)
+p
+```
+
+# Fig. 2: the priors
+
+Prior of each sorted weight (`r format(n_prior, big.mark = ",")` draws): the prior of the panel and,
+for comparison, Dir(1) (grey). Black points: the prior's modal profile; grey
+line: the true profile of the row. The two priors placed on the true profile
+depend on it; the elicited JDirs are the same in both rows.
+
+```{r fig-priors}
+#| fig-width: 11
+#| fig-height: 6
+panel_priors <- c("Dir(true mode)", "JDir(true mode, 2)", "JDir(3, 1, 2)", "JDir(9, 1, 8)")
+violin_df <- NULL
+mode_df <- NULL
+set.seed(1)
+dir1 <- t(apply(rjdir(n_prior, M, 1, 0), 1, sort, decreasing = TRUE))
+for (profile in profiles) {
+  w_true <- true_profiles[[profile]]
+  r <- r_star$r_star[r_star$profile == profile]
+  alpha <- 1 + true_mode_mass[[profile]] * M * w_true
+  g <- matrix(rgamma(n_prior * M, shape = rep(alpha, each = n_prior)), n_prior, M)
+  draws <- list("Dir(true mode)" = g / rowSums(g),
+                "JDir(true mode, 2)" = rjdir(n_prior, M, 1 + 2 * r, 2),
+                "JDir(3, 1, 2)" = rjdir(n_prior, M, 3, 1),
+                "JDir(9, 1, 8)" = rjdir(n_prior, M, 9, 1))
+  for (name in panel_priors) {
+    w <- t(apply(draws[[name]], 1, sort, decreasing = TRUE))
+    violin_df <- rbind(violin_df,
+                       data.frame(profile = profile, panel = name, prior = name,
+                                  rank = rep(1:M, each = n_prior), value = as.vector(w)),
+                       data.frame(profile = profile, panel = name, prior = "Dir(1)",
+                                  rank = rep(1:M, each = n_prior), value = as.vector(dir1)))
+    # modal profile: Dir(true mode) at the truth, JDir at the maximiser of its kernel
+    if (name == "Dir(true mode)") {
+      mode <- sort(w_true, decreasing = TRUE)
+    } else {
+      r_panel <- switch(name, "JDir(true mode, 2)" = r, "JDir(3, 1, 2)" = 2, "JDir(9, 1, 8)" = 8)
+      negative_log_kernel <- function(par) {
+        v <- exp(c(par, 0))
+        v <- v / sum(v)
+        -(r_panel * sum(log(v)) + 2 * sum(log(as.numeric(dist(v)))))
+      }
+      optimum <- optim(log(M:2), negative_log_kernel, method = "BFGS",
+                       control = list(maxit = 10000, reltol = 1e-14))
+      mode <- exp(c(optimum$par, 0))
+      mode <- sort(mode / sum(mode), decreasing = TRUE)
+    }
+    mode_df <- rbind(mode_df, data.frame(profile = profile, panel = name, rank = 1:M, value = mode))
+  }
+}
+violin_df$profile <- factor(violin_df$profile, levels = profiles)
+violin_df$panel <- factor(violin_df$panel, levels = panel_priors)
+violin_df$prior <- factor(violin_df$prior, levels = prior_levels)
+mode_df$profile <- factor(mode_df$profile, levels = profiles)
+mode_df$panel <- factor(mode_df$panel, levels = panel_priors)
+truth_df <- data.frame(profile = factor(rep(profiles, each = M), levels = profiles),
+                       rank = rep(1:M, length(profiles)), value = unlist(true_profiles[profiles]))
+
+p <- ggplot(violin_df, aes(factor(rank), value, fill = prior)) +
+  geom_violin(position = position_dodge(0.8), width = 0.8, scale = "width", colour = NA, alpha = 0.8) +
+  geom_line(data = truth_df, aes(factor(rank), value, group = 1), inherit.aes = FALSE,
+            colour = "grey40", linewidth = 0.4) +
+  geom_point(data = mode_df, aes(factor(rank), value), inherit.aes = FALSE, size = 1.5) +
+  scale_fill_manual(values = prior_colours) +
+  facet_grid(profile ~ panel) +
+  labs(x = "rank of the weight (1 = largest)", y = "weight", fill = NULL) +
+  theme(legend.position = "bottom")
+ggsave(file.path(figures_dir, "fig63_priors.pdf"), p, width = 11, height = 6, device = cairo_pdf)
+p
+r_star
+```
+
+# Fig. 2b: the priors, by profile
+
+Prior of each sorted weight (`r format(n_prior, big.mark = ",")` draws), one
+violin per prior and rank; left: steep, right: shallow true profile (a short
+horizontal grey line at each rank's true cluster size).
+Black points: the prior's modal profile (none for Dir(1)). One legend per
+panel, since the two priors placed on the true profile differ between the
+panels.
+
+```{r fig-priors-by-profile}
+#| fig-width: 12
+#| fig-height: 5
+figure_priors <- c("Dir(1)", "Dir(true mode)", "JDir(3, 1, 2)", "JDir(9, 1, 8)", "JDir(true mode, 2)")
+offsets <- setNames((seq_along(figure_priors) - (length(figure_priors) + 1) / 2) * 0.17, figure_priors)
+violin_df <- NULL
+mode_df <- NULL
+set.seed(1)
+for (profile in profiles) {
+  w_true <- true_profiles[[profile]]
+  r <- r_star$r_star[r_star$profile == profile]
+  alpha <- 1 + true_mode_mass[[profile]] * M * w_true
+  g <- matrix(rgamma(n_prior * M, shape = rep(alpha, each = n_prior)), n_prior, M)
+  draws <- list("Dir(1)" = rjdir(n_prior, M, 1, 0),
+                "Dir(true mode)" = g / rowSums(g),
+                "JDir(true mode, 2)" = rjdir(n_prior, M, 1 + near_mode_gamma * r, near_mode_gamma),
+                "JDir(3, 1, 2)" = rjdir(n_prior, M, 3, 1),
+                "JDir(9, 1, 8)" = rjdir(n_prior, M, 9, 1))
+  for (name in figure_priors) {
+    w <- t(apply(draws[[name]], 1, sort, decreasing = TRUE))
+    violin_df <- rbind(violin_df, data.frame(profile = profile, prior = name,
+                                             rank = rep(1:M, each = n_prior), value = as.vector(w)))
+    # modal profile: Dir(true mode) at the truth, JDir at the maximiser of its kernel, none for Dir(1)
+    if (name == "Dir(1)") next
+    if (name == "Dir(true mode)") {
+      mode <- sort(w_true, decreasing = TRUE)
+    } else {
+      r_prior <- switch(name, "JDir(true mode, 2)" = r, "JDir(3, 1, 2)" = 2, "JDir(9, 1, 8)" = 8)
+      negative_log_kernel <- function(par) {
+        v <- exp(c(par, 0))
+        v <- v / sum(v)
+        -(r_prior * sum(log(v)) + 2 * sum(log(as.numeric(dist(v)))))
+      }
+      optimum <- optim(log(M:2), negative_log_kernel, method = "BFGS",
+                       control = list(maxit = 10000, reltol = 1e-14))
+      mode <- exp(c(optimum$par, 0))
+      mode <- sort(mode / sum(mode), decreasing = TRUE)
+    }
+    mode_df <- rbind(mode_df, data.frame(profile = profile, prior = name, rank = 1:M, value = mode))
+  }
+}
+# x position of each violin: rank plus a fixed offset per prior
+violin_df$x <- violin_df$rank + offsets[violin_df$prior]
+mode_df$x <- mode_df$rank + offsets[mode_df$prior]
+truth_df <- data.frame(profile = rep(profiles, each = M), rank = rep(1:M, length(profiles)),
+                       value = unlist(true_profiles[profiles]))
+
+# one plot per profile, each with its own legend
+plots <- list()
+for (profile in profiles) {
+  profile_violins <- violin_df[violin_df$profile == profile, ]
+  profile_violins$prior <- factor(profile_violins$prior, levels = figure_priors)
+  plots[[profile]] <- ggplot(profile_violins, aes(x, value, fill = prior, group = interaction(prior, rank))) +
+    geom_segment(data = truth_df[truth_df$profile == profile, ],
+                 aes(x = rank - 0.45, xend = rank + 0.45, y = value, yend = value),
+                 inherit.aes = FALSE, colour = "grey40", linewidth = 0.4, linetype = "dashed") +
+    geom_violin(width = 0.16, scale = "width", colour = NA, alpha = 0.85) +
+    geom_point(data = mode_df[mode_df$profile == profile, ], aes(x, value), inherit.aes = FALSE, size = 0.9) +
+    scale_fill_manual(values = prior_colours, breaks = figure_priors,
+                      labels = prior_labels[[profile]][figure_priors]) +
+    scale_x_continuous(breaks = 1:M) +
+    coord_cartesian(ylim = c(0, 1)) +
+    labs(title = profile, x = "rank of the weight (1 = largest)", y = "weight", fill = NULL) +
+    guides(fill = guide_legend(ncol = 2)) +
+    theme(legend.position = "bottom", panel.grid.minor.x = element_blank())
+}
+p <- plots[["steep"]] + plots[["shallow"]]
+ggsave(file.path(figures_dir, "fig63_priors_by_profile.pdf"), p, width = 12, height = 5, device = cairo_pdf)
+p
+```
+
+# Fig. 3: reduction of $W_1$ over Dir(1)
+
+Per dataset: $W_1$ of Dir(1) minus $W_1$ of the prior, each averaged over the
+two chains; above 0 is better. GE locations.
+
+```{r fig-box}
+#| fig-width: 12
+#| fig-height: 7.5
+box_df <- per_dataset[per_dataset$locations == "GE" & per_dataset$prior != "Dir(1)", ]
+box_df$prior <- droplevels(box_df$prior)
+p <- ggplot(box_df, aes(factor(separation), reduction, fill = prior)) +
+  geom_hline(yintercept = 0, colour = "grey40") +
+  geom_boxplot(outlier.size = 0.5, linewidth = 0.25, position = position_dodge(0.85), width = 0.8) +
+  scale_fill_manual(values = prior_colours) +
+  facet_grid(shape ~ profile) +
+  labs(x = "separation (sd)", y = expression(W[1] ~ "reduction vs Dir(1)"), fill = NULL) +
+  theme(legend.position = "bottom")
+ggsave(file.path(figures_dir, "fig63_box.pdf"), p, width = 12, height = 7.5, device = cairo_pdf)
+p
+```
+
+# Fig. 3b: relative reduction of $W_1$ over Dir(1)
+
+As Fig. 3, in percent of $W_1$ of Dir(1). At most 100; unbounded below where
+$W_1$ of Dir(1) is close to 0, so the axis is cut at `relative_floor` (the boxes
+use all values). GE locations.
+
+```{r fig-box-relative}
+#| fig-width: 14
+#| fig-height: 8
+relative_floor <- -100
+box_df$relative <- 100 * box_df$reduction / box_df$w1_dir1
+box_priors <- levels(box_df$prior)
+plots <- list()
+for (profile in profiles) {
+  plots[[profile]] <- ggplot(box_df[box_df$profile == profile, ], aes(factor(separation), relative, fill = prior)) +
+    geom_hline(yintercept = 0, colour = "grey40") +
+    geom_boxplot(outlier.size = 0.5, linewidth = 0.25, position = position_dodge(0.85), width = 0.8) +
+    scale_fill_manual(values = prior_colours, breaks = box_priors, labels = prior_labels[[profile]][box_priors]) +
+    coord_cartesian(ylim = c(relative_floor, 100)) +
+    facet_grid(shape ~ .) +
+    labs(title = profile, x = "separation (sd)", y = expression("relative" ~ W[1] ~ "reduction vs Dir(1) (%)"),
+         fill = NULL) +
+    guides(fill = guide_legend(ncol = 2)) +
+    theme(legend.position = "bottom")
+}
+p <- plots[["steep"]] + plots[["shallow"]]
+ggsave(file.path(figures_dir, "fig63_box_relative.pdf"), p, width = 14, height = 8, device = cairo_pdf)
+p
+```
+
+# Fig. 3c: reduction in observations to reallocate
+
+As Fig. 3, in observations: $\frac{M}{2}\,(W_1^{\text{Dir}(1)} - W_1)\,N$ is how many
+fewer observations must change cluster to reach the true sizes than under
+Dir(1) ($N$ = 1000 steep, 625 shallow). GE locations.
+
+```{r fig-box-observations}
+#| fig-width: 12
+#| fig-height: 7.5
+N_by_profile <- ceiling(50 / sapply(true_profiles, min))   # smallest cluster has 50 points
+box_df$observations <- box_df$reduction * M / 2 * N_by_profile[as.character(box_df$profile)]
+p <- ggplot(box_df, aes(factor(separation), observations, fill = prior)) +
+  geom_hline(yintercept = 0, colour = "grey40") +
+  geom_boxplot(outlier.size = 0.5, linewidth = 0.25, position = position_dodge(0.85), width = 0.8) +
+  scale_fill_manual(values = prior_colours) +
+  facet_grid(shape ~ profile, scales = "free_y") +
+  labs(x = "separation (sd)", y = "fewer observations to reallocate than under Dir(1)", fill = NULL) +
+  theme(legend.position = "bottom")
+ggsave(file.path(figures_dir, "fig63_box_observations.pdf"), p, width = 12, height = 7.5, device = cairo_pdf)
+p
+```
+
+# Fig. 3d: posterior of the sorted cluster sizes for one dataset
+
+Posterior counterpart of Fig. 2b: for each draw the cluster proportions (from the
+allocations) are sorted, and the $k$-th one enters the violin of rank $k$; both
+chains pooled (1000 thinned draws each). Gaussian clusters, `r violin_separation`
+sd, dataset 1, GE locations; short dashed lines: true sizes.
+
+```{r fig-posterior-violins}
+#| fig-width: 12
+#| fig-height: 4.5
+design <- readRDS(file.path(results_dir, "design.rds"))
+run_prior <- design$prior
+design$prior[run_prior == "Dir(true mode)"] <- "Dir(true mode, mass 10)"
+design$prior[run_prior == "Dir(true mode, matched)"] <- "Dir(true mode)"
+design$prior[run_prior == "JDir(true mode, matched)"] <- "JDir(true mode, small gamma)"
+design$profile[design$profile == "flat"] <- "shallow"
+violin_rep <- 1
+posterior_df <- NULL
+for (profile in profiles) {
+  jobs <- design[design$shape == "Gaussian" & design$profile == profile &
+                   design$separation == violin_separation & design$rep == violin_rep &
+                   design$locations == "GE" & design$prior %in% paper_priors, ]
+  for (i in seq_len(nrow(jobs))) {
+    if (!file.exists(jobs$file[i])) next
+    result <- readRDS(jobs$file[i])
+    if (is.null(result$sorted_sizes)) next
+    proportions <- result$sorted_sizes / result$N
+    posterior_df <- rbind(posterior_df, data.frame(profile = profile, prior = jobs$prior[i],
+                                                   rank = rep(1:M, each = nrow(proportions)),
+                                                   value = as.vector(proportions)))
+  }
+}
+offsets_post <- setNames((seq_along(paper_priors) - (length(paper_priors) + 1) / 2) * 0.14, paper_priors)
+posterior_df$x <- posterior_df$rank + offsets_post[posterior_df$prior]
+posterior_df$profile <- factor(posterior_df$profile, levels = profiles)
+posterior_df$prior <- factor(posterior_df$prior, levels = paper_priors)
+truth_df <- data.frame(profile = factor(rep(profiles, each = M), levels = profiles),
+                       rank = rep(1:M, length(profiles)), value = unlist(true_profiles[profiles]))
+p <- ggplot(posterior_df, aes(x, value, fill = prior, group = interaction(prior, rank))) +
+  geom_segment(data = truth_df, aes(x = rank - 0.45, xend = rank + 0.45, y = value, yend = value),
+               inherit.aes = FALSE, colour = "grey40", linewidth = 0.4, linetype = "dashed") +
+  geom_violin(width = 0.13, scale = "width", colour = NA, alpha = 0.85) +
+  scale_fill_manual(values = prior_colours) +
+  scale_x_continuous(breaks = 1:M) +
+  facet_wrap(~ profile, nrow = 1) +
+  labs(x = "rank of the cluster (1 = largest)", y = "cluster proportion", fill = NULL) +
+  theme(legend.position = "bottom", panel.grid.minor.x = element_blank())
+ggsave(file.path(figures_dir, "fig63_posterior_violins.pdf"), p, width = 12, height = 4.5, device = cairo_pdf)
+p
+```
+
+# Fig. 3e: ARI against Dir(1)
+
+Per dataset: posterior mean ARI (per-draw ARI between the allocation and the true
+labels, averaged over the draws and the two chains) of the prior minus that of
+Dir(1); above 0: the partition agrees better with the truth than under Dir(1).
+GE locations. Checks that a lower $W_1$ does not come from a worse partition.
+Report only (no PDF yet).
+
+```{r fig-ari}
+#| fig-width: 12
+#| fig-height: 7.5
+ari_reference <- per_dataset[per_dataset$prior == "Dir(1)",
+                             c("shape", "profile", "separation", "rep", "locations", "ari")]
+names(ari_reference)[6] <- "ari_dir1"
+ari_df <- merge(per_dataset[per_dataset$locations == "GE" & per_dataset$prior != "Dir(1)", ],
+                ari_reference, by = c("shape", "profile", "separation", "rep", "locations"))
+ari_df$ari_difference <- ari_df$ari - ari_df$ari_dir1
+ari_df$prior <- droplevels(factor(ari_df$prior, levels = prior_levels))
+ggplot(ari_df, aes(factor(separation), ari_difference, fill = prior)) +
+  geom_hline(yintercept = 0, colour = "grey40") +
+  geom_boxplot(outlier.size = 0.5, linewidth = 0.25, position = position_dodge(0.85), width = 0.8) +
+  scale_fill_manual(values = prior_colours) +
+  facet_grid(shape ~ profile) +
+  labs(x = "separation (sd)", y = "posterior mean ARI minus that of Dir(1)", fill = NULL) +
+  theme(legend.position = "bottom")
+```
+
+# Fig. 3f: observations to reallocate, paired by dataset
+
+GE locations. For each dataset, the minimum number of observations to reallocate,
+$\frac{M}{2}\,W_1\,N$, under Dir(1) (left end, grey) and under JDir(true mode, 2)
+(right end, dark blue), joined by a line: blue if the JDir needs fewer, red
+otherwise. Report only (no PDF yet).
+
+```{r fig-slope}
+#| fig-width: 12
+#| fig-height: 7.5
+slope_df <- box_df[box_df$prior == "JDir(true mode, 2)", ]
+slope_df$count_ref <- M / 2 * slope_df$w1_dir1 * N_by_profile[as.character(slope_df$profile)]
+slope_df$count_prior <- M / 2 * slope_df$w1 * N_by_profile[as.character(slope_df$profile)]
+slope_df$direction <- factor(ifelse(slope_df$count_prior < slope_df$count_ref, "fewer under the JDir", "not fewer"),
+                             levels = c("fewer under the JDir", "not fewer"))
+separation_levels <- sort(unique(slope_df$separation))
+slope_df$x <- match(slope_df$separation, separation_levels)
+ggplot(slope_df) +
+  geom_segment(aes(x = x - 0.2, xend = x + 0.2, y = count_ref, yend = count_prior, colour = direction),
+               linewidth = 0.4, alpha = 0.8) +
+  geom_point(aes(x = x - 0.2, y = count_ref), colour = "grey50", size = 0.8) +
+  geom_point(aes(x = x + 0.2, y = count_prior), colour = "#08306b", size = 0.8) +
+  scale_colour_manual(values = c("fewer under the JDir" = "#4292c6", "not fewer" = "#d6604d"), drop = FALSE) +
+  scale_x_continuous(breaks = seq_along(separation_levels), labels = separation_levels) +
+  facet_grid(shape ~ profile, scales = "free_y") +
+  labs(x = "separation (sd)", y = "minimum number of observations to reallocate", colour = NULL) +
+  theme(legend.position = "bottom", panel.grid.minor.x = element_blank())
+```
+
+# Fig. 3g: where the reallocation happens, one representative dataset
+
+Gaussian clusters, steep profile, `r violin_separation` sd, GE locations; the
+dataset whose reduction for JDir(true mode, 2) against Dir(1) is closest to the
+median of the 10 datasets. Bars: posterior mean of the sorted cluster
+proportions; dashed: true sizes; red: the gap between the two, i.e. where
+observations must move. Legend: posterior mean of the minimum number of
+observations to reallocate. Report only (no PDF yet).
+
+```{r fig-reallocation-bars}
+#| fig-width: 9
+#| fig-height: 4.5
+bar_pair <- c("Dir(1)", "JDir(true mode, 2)")
+candidates <- box_df[box_df$prior == bar_pair[2] & box_df$shape == "Gaussian" & box_df$profile == "steep" &
+                       box_df$separation == violin_separation, ]
+bar_rep <- candidates$rep[which.min(abs(candidates$reduction - median(candidates$reduction)))]
+bar_rows <- NULL
+for (prior in bar_pair) {
+  jobs <- design[design$shape == "Gaussian" & design$profile == "steep" & design$separation == violin_separation &
+                   design$rep == bar_rep & design$locations == "GE" & design$prior == prior, ]
+  draws <- NULL
+  for (i in seq_len(nrow(jobs))) {
+    result <- readRDS(jobs$file[i])
+    draws <- rbind(draws, result$sorted_sizes / result$N)
+  }
+  bar_rows <- rbind(bar_rows, data.frame(prior = prior, rank = 1:M, estimate = colMeans(draws)))
+}
+bar_rows$truth <- true_profiles[["steep"]][bar_rows$rank]
+bar_rows$x <- bar_rows$rank + ifelse(bar_rows$prior == bar_pair[1], -0.2, 0.2)
+counts <- per_dataset[per_dataset$shape == "Gaussian" & per_dataset$profile == "steep" &
+                        per_dataset$separation == violin_separation & per_dataset$rep == bar_rep &
+                        per_dataset$locations == "GE" & per_dataset$prior %in% bar_pair, ]
+count_labels <- setNames(paste0(counts$prior, ": ", round(M / 2 * counts$w1 * N_by_profile[["steep"]]),
+                                " observations"), as.character(counts$prior))
+bar_rows$prior_label <- factor(count_labels[bar_rows$prior], levels = count_labels[bar_pair])
+ggplot(bar_rows) +
+  geom_col(aes(x, estimate, fill = prior_label), width = 0.36) +
+  geom_rect(aes(xmin = x - 0.18, xmax = x + 0.18, ymin = pmin(estimate, truth), ymax = pmax(estimate, truth)),
+            fill = "#d6604d", alpha = 0.6) +
+  geom_segment(aes(x = rank - 0.45, xend = rank + 0.45, y = truth, yend = truth),
+               colour = "grey20", linetype = "dashed", linewidth = 0.4) +
+  scale_fill_manual(values = setNames(c("grey60", "#08306b"), levels(bar_rows$prior_label))) +
+  scale_x_continuous(breaks = 1:M) +
+  labs(title = paste("dataset", bar_rep), x = "rank of the cluster (1 = largest)",
+       y = "cluster proportion", fill = NULL) +
+  theme(legend.position = "bottom", panel.grid.minor.x = element_blank())
+```
+
+# Fig. 4: location ablation
+
+Does the gain over Dir(1) depend on the repulsive locations? Per dataset
+(Gaussian clusters): $W_1$ of Dir(1) minus $W_1$ of the prior, both fitted with
+the same location prior; iid (grey) and GE (blue) side by side. Above 0 is
+better than Dir(1).
+
+```{r fig-ablation}
+#| fig-width: 12
+#| fig-height: 6
+ablation_names <- c("Dir(true mode, mass 10)", "JDir(true mode, 2)")   # the iid fits used the mass-10 Dir
+ablation_df <- per_dataset_all[per_dataset_all$shape == "Gaussian" & per_dataset_all$prior %in% ablation_names, ]
+ablation_df$prior <- droplevels(ablation_df$prior)
+ablation_df$locations <- factor(ablation_df$locations, levels = c("iid", "GE"))
+p <- ggplot(ablation_df, aes(factor(separation), reduction, fill = locations)) +
+  geom_hline(yintercept = 0, colour = "grey40") +
+  geom_boxplot(outlier.size = 0.5, linewidth = 0.25, position = position_dodge(0.8), width = 0.7) +
+  scale_fill_manual(values = c(iid = "grey80", GE = "#4292c6")) +
+  facet_grid(prior ~ profile) +
+  labs(x = "separation (sd)", y = expression(W[1] ~ "reduction vs Dir(1)"), fill = "locations") +
+  theme(legend.position = "bottom")
+ggsave(file.path(figures_dir, "fig63_location_ablation.pdf"), p, width = 12, height = 6, device = cairo_pdf)
+p
+```
+
+# Fig. 5: $W_1$ by separation
+
+Mean over the datasets; GE locations.
+
+```{r fig-w1-lines}
+#| fig-width: 12
+#| fig-height: 7
+line_df <- per_dataset[per_dataset$locations == "GE", ] |>
+  group_by(shape, profile, separation, prior) |>
+  summarise(w1 = mean(w1), .groups = "drop")
+p <- ggplot(line_df, aes(separation, w1, colour = prior)) +
+  geom_line() +
+  geom_point(size = 1) +
+  scale_colour_manual(values = prior_colours) +
+  facet_grid(shape ~ profile, scales = "free_y") +
+  labs(x = "separation (sd)", y = expression("posterior mean" ~ W[1]), colour = NULL)
+ggsave(file.path(figures_dir, "fig63_w1_lines.pdf"), p, width = 12, height = 7, device = cairo_pdf)
+p
+```
+
+# Two concentrations of the true-mode priors (report only)
+
+The two concentrations of the priors placed on the true profile. The paper
+uses the concentrated pair, the Dir with mass 21 (steep) or 57 (shallow) and the
+near-mode JDir with $\gamma = 2$, which are equally spread. The less concentrated
+pair, the Dir with mass 10 and the near-mode JDir with small $\gamma$, is equally
+spread too. Spread = total sd of the sorted weights,
+$(\sum_k \operatorname{var} w_{(k)})^{1/2}$, from `r format(n_prior, big.mark = ",")` prior draws.
+
+```{r true-mode-spread}
+true_mode_priors <- c("Dir(true mode, mass 10)", "Dir(true mode)", "JDir(true mode, 2)", "JDir(true mode, small gamma)")
+spread_rows <- NULL
+true_mode_violins <- NULL
+set.seed(2)
+for (profile in profiles) {
+  w_true <- true_profiles[[profile]]
+  r <- r_star$r_star[r_star$profile == profile]
+  alpha <- 1 + true_mode_mass[[profile]] * M * w_true
+  alpha_old <- 1 + true_mode_mass_old * M * w_true
+  gamma_small <- near_mode_gamma_small[[profile]]
+  g <- matrix(rgamma(n_prior * M, shape = rep(alpha, each = n_prior)), n_prior, M)
+  g_old <- matrix(rgamma(n_prior * M, shape = rep(alpha_old, each = n_prior)), n_prior, M)
+  draws <- list("Dir(true mode, mass 10)" = g_old / rowSums(g_old),
+                "Dir(true mode)" = g / rowSums(g),
+                "JDir(true mode, 2)" = rjdir(n_prior, M, 1 + near_mode_gamma * r, near_mode_gamma),
+                "JDir(true mode, small gamma)" = rjdir(n_prior, M, 1 + gamma_small * r, gamma_small))
+  for (name in true_mode_priors) {
+    w <- t(apply(draws[[name]], 1, sort, decreasing = TRUE))
+    spread_rows <- rbind(spread_rows, data.frame(profile = profile, prior = prior_labels[[profile]][[name]],
+                                                 total_sd = sqrt(sum(apply(w, 2, var)))))
+    true_mode_violins <- rbind(true_mode_violins, data.frame(profile = profile, prior = name,
+                                                             rank = rep(1:M, each = n_prior),
+                                                             value = as.vector(w)))
+  }
+}
+knitr::kable(spread_rows, digits = 3, row.names = FALSE)
+```
+
+Prior of each sorted weight under the four priors placed on the true profile;
+short dashed lines: true sizes.
+
+```{r true-mode-violins}
+#| fig-width: 12
+#| fig-height: 5
+true_mode_offsets <- setNames((seq_along(true_mode_priors) - 2.5) * 0.2, true_mode_priors)
+true_mode_violins$x <- true_mode_violins$rank + true_mode_offsets[true_mode_violins$prior]
+truth_df <- data.frame(profile = rep(profiles, each = M), rank = rep(1:M, length(profiles)),
+                       value = unlist(true_profiles[profiles]))
+plots <- list()
+for (profile in profiles) {
+  profile_violins <- true_mode_violins[true_mode_violins$profile == profile, ]
+  profile_violins$prior <- factor(profile_violins$prior, levels = true_mode_priors)
+  plots[[profile]] <- ggplot(profile_violins, aes(x, value, fill = prior, group = interaction(prior, rank))) +
+    geom_segment(data = truth_df[truth_df$profile == profile, ],
+                 aes(x = rank - 0.45, xend = rank + 0.45, y = value, yend = value),
+                 inherit.aes = FALSE, colour = "grey40", linewidth = 0.4, linetype = "dashed") +
+    geom_violin(width = 0.18, scale = "width", colour = NA, alpha = 0.85) +
+    scale_fill_manual(values = prior_colours, breaks = true_mode_priors,
+                      labels = prior_labels[[profile]][true_mode_priors]) +
+    scale_x_continuous(breaks = 1:M) +
+    coord_cartesian(ylim = c(0, 1)) +
+    labs(title = profile, x = "rank of the weight (1 = largest)", y = "weight", fill = NULL) +
+    guides(fill = guide_legend(ncol = 2)) +
+    theme(legend.position = "bottom", panel.grid.minor.x = element_blank())
+}
+plots[["steep"]] + plots[["shallow"]]
+```
+
+## Reduction of $W_1$ over Dir(1), all priors
+
+As Fig. 3, with all seven priors (old and new true-mode priors). One plot per
+profile, each with its own legend. GE locations.
+
+```{r all-priors-box}
+#| fig-width: 14
+#| fig-height: 8
+all_priors <- c("Dir(0.1)", "Dir(true mode, mass 10)", "Dir(true mode)", "JDir(3, 1, 2)", "JDir(9, 1, 8)",
+                "JDir(true mode, 2)", "JDir(true mode, small gamma)")
+all_df <- per_dataset_all[per_dataset_all$locations == "GE" & per_dataset_all$prior %in% all_priors, ]
+all_df$prior <- factor(as.character(all_df$prior), levels = all_priors)
+all_df$relative <- 100 * all_df$reduction / all_df$w1_dir1
+plots <- list()
+for (profile in profiles) {
+  plots[[profile]] <- ggplot(all_df[all_df$profile == profile, ], aes(factor(separation), reduction, fill = prior)) +
+    geom_hline(yintercept = 0, colour = "grey40") +
+    geom_boxplot(outlier.size = 0.5, linewidth = 0.25, position = position_dodge(0.85), width = 0.8) +
+    scale_fill_manual(values = prior_colours, breaks = all_priors, labels = prior_labels[[profile]][all_priors]) +
+    coord_cartesian(ylim = range(all_df$reduction)) +
+    facet_grid(shape ~ .) +
+    labs(title = profile, x = "separation (sd)", y = expression(W[1] ~ "reduction vs Dir(1)"), fill = NULL) +
+    guides(fill = guide_legend(ncol = 2)) +
+    theme(legend.position = "bottom")
+}
+plots[["steep"]] + plots[["shallow"]]
+```
+
+## Relative reduction of $W_1$ over Dir(1), all priors
+
+As Fig. 3b, with all seven priors. Axis cut at -100%. GE locations.
+
+```{r all-priors-box-relative}
+#| fig-width: 14
+#| fig-height: 8
+plots <- list()
+for (profile in profiles) {
+  plots[[profile]] <- ggplot(all_df[all_df$profile == profile, ], aes(factor(separation), relative, fill = prior)) +
+    geom_hline(yintercept = 0, colour = "grey40") +
+    geom_boxplot(outlier.size = 0.5, linewidth = 0.25, position = position_dodge(0.85), width = 0.8) +
+    scale_fill_manual(values = prior_colours, breaks = all_priors, labels = prior_labels[[profile]][all_priors]) +
+    coord_cartesian(ylim = c(-100, 100)) +
+    facet_grid(shape ~ .) +
+    labs(title = profile, x = "separation (sd)", y = expression("relative" ~ W[1] ~ "reduction vs Dir(1) (%)"),
+         fill = NULL) +
+    guides(fill = guide_legend(ncol = 2)) +
+    theme(legend.position = "bottom")
+}
+plots[["steep"]] + plots[["shallow"]]
+```
+
+# Numbers for the text
+
+Relative reduction of $W_1$ in percent, $100\,(1 - \bar W_1^{\text{prior}} / \bar W_1^{\text{reference}})$,
+with $\bar W_1$ the mean over datasets (GE locations, all separations); wins: datasets in
+which the prior has the lower $W_1$, out of `FixMNdata` per cluster shape.
+
+```{r numbers}
+compare <- function(prior_a, prior_b, data) {
+  a_rows <- data[data$prior == prior_a, c("profile", "separation", "rep", "w1")]
+  b_rows <- data[data$prior == prior_b, c("profile", "separation", "rep", "w1")]
+  pair <- merge(a_rows, b_rows, by = c("profile", "separation", "rep"), suffixes = c("_a", "_b"))
+  # ratio of mean W1 (per-dataset ratios explode where both W1 are close to 0)
+  c(gain = round(100 * (1 - mean(pair$w1_a) / mean(pair$w1_b))), wins = sum(pair$w1_a < pair$w1_b),
+    n = nrow(pair))
+}
+comparisons <- list(
+  TrueJDirVsDirOne = c("JDir(true mode, 2)", "Dir(1)"),
+  TrueJDirVsTrueDir = c("JDir(true mode, 2)", "Dir(true mode)"),
+  TrueDirVsDirOne = c("Dir(true mode)", "Dir(1)"),
+  ElicitSteepVsDirOne = c("JDir(3, 1, 2)", "Dir(1)"),
+  ElicitFlatVsDirOne = c("JDir(9, 1, 8)", "Dir(1)")
+)
+numbers <- c()
+for (shape in shapes) {
+  ge_shape <- per_dataset[per_dataset$locations == "GE" & per_dataset$shape == shape, ]
+  shape_name <- if (shape == "Gaussian") "Gauss" else "Skew"
+  for (name in names(comparisons)) {
+    result <- compare(comparisons[[name]][1], comparisons[[name]][2], ge_shape)
+    numbers[paste0("FixM", shape_name, name, "Gain")] <- result[["gain"]]
+    numbers[paste0("FixM", shape_name, name, "Wins")] <- result[["wins"]]
+    numbers["FixMNdata"] <- result[["n"]]
+  }
+}
+# ablation: share of datasets (percent) in which JDir(true mode, 2) beats Dir(1), per location prior
+jdir_ablation <- ablation_df[ablation_df$prior == "JDir(true mode, 2)", ]
+numbers["FixMAblationShareIID"] <- round(100 * mean(jdir_ablation$reduction[jdir_ablation$locations == "iid"] > 0))
+numbers["FixMAblationShareGE"] <- round(100 * mean(jdir_ablation$reduction[jdir_ablation$locations == "GE"] > 0))
+# ARI against Dir(1): the three JDirs, GE locations, both shapes
+ari_jdir <- ari_df[ari_df$prior %in% c("JDir(true mode, 2)", "JDir(3, 1, 2)", "JDir(9, 1, 8)"), ]
+numbers["FixMAriMedian"] <- sprintf("%.3f", median(ari_jdir$ari_difference))
+numbers["FixMAriShare"] <- round(100 * mean(ari_jdir$ari_difference >= 0))
+tex <- c("% generated by analysis/paper/fixedM_figures.qmd -- do not edit by hand",
+         "% Gain: relative W1 reduction in percent (no % sign); Wins: datasets with the lower W1, out of FixMNdata",
+         sprintf("\\newcommand{\\%s}{%s}", names(numbers), numbers))
+writeLines(tex, numbers_file)
+knitr::kable(data.frame(macro = names(numbers), value = numbers), row.names = FALSE)
+```

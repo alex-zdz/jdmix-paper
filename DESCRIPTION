@@ -1,0 +1,16 @@
+Package: jdmix
+Title: Jacobi-Dirichlet Repulsive Mixture Models
+Version: 0.1.0
+Authors@R: person("Alexander", "Mozdzen", email = "alex.mozdzen@gmail.com", role = c("aut", "cre"))
+Description: Bayesian mixture models with a random number of components,
+    repulsive Jacobi-Dirichlet weights and Gaussian-ensemble repulsive locations,
+    fitted by MCMC with birth-death moves.
+License: MIT + file LICENSE
+Encoding: UTF-8
+Roxygen: list(markdown = TRUE)
+RoxygenNote: 7.3.3
+Depends: R (>= 4.1)
+Imports: stats, utils
+Suggests: 
+    testthat (>= 3.0.0)
+Config/testthat/edition: 3

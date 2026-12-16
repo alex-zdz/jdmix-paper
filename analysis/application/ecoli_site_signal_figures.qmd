@@ -1,0 +1,724 @@
+---
+title: "Section 6.5: E. coli, site x signal, D = 2 -- figure versions"
+format:
+  html:
+    embed-resources: true
+    toc: true
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+Reads the finished chains of `ecoli_site_signal.qmd` (D = 2, the gamma = 3
+bump cross-check left out) and writes several versions of each figure to
+`analysis/application/results/ecoli_site_signal/figures_paper/`, to choose
+from. Every JDir is compared with Dir(1), matched by chain (same start and
+seed). The JDirs are grouped by r: r = 2 and r = 8 (elicited), r* (oracle).
+
+```{r setup}
+library(ggplot2)
+library(dplyr)
+
+pkg_root <- rprojroot::find_package_root_file()
+devtools::load_all(pkg_root, quiet = TRUE)      # rjdir for the prior figures
+app_dir <- file.path(pkg_root, "analysis", "application")
+results_dir <- file.path(app_dir, "results", "ecoli_site_signal")
+figures_dir <- file.path(results_dir, "figures_paper")
+dir.create(figures_dir, recursive = TRUE, showWarnings = FALSE)
+
+max_rank <- 6
+n_prior <- 20000                # prior draws per prior for the violin figures
+gamma_sets <- list(gall = c(1, 2, 3, 5, 10), g1_3_10 = c(1, 3, 10))
+zeta_values <- c(0.1, 0.5, 1)
+zeta_levels <- paste("zeta =", zeta_values)
+zeta_colours <- setNames(c("#c6dbef", "#6baed6", "#08519c"), zeta_levels)
+gamma_levels <- paste("gamma =", c(1, 2, 3, 5, 10))
+gamma_colours <- setNames(c("#fdd0a2", "#fdae6b", "#fd8d3c", "#e6550d", "#a63603"), gamma_levels)
+dirichlet_colours <- c("Dir(0.1)" = "grey85", "Dir(1)" = "grey65", "Dir(3)" = "grey45", "Dir(5)" = "grey30",
+                       "Dir(10)" = "grey10")
+theme_set(theme_minimal(base_size = 10))
+```
+
+```{r data}
+# true profile of the five site x signal groups
+ecoli <- read.csv(file.path(app_dir, "data", "ecoli_full.csv"))
+group_of_label <- c(cp = "cp", im = "im", imU = "im_signal", imS = "im_signal", imL = "im_signal",
+                    pp = "pp", om = "om_all", omL = "om_all")
+groups <- unname(group_of_label[ecoli$site])
+N <- nrow(ecoli)
+true_sorted <- sort(as.numeric(table(groups)), decreasing = TRUE) / N
+M_true <- length(true_sorted)
+
+design <- readRDS(file.path(results_dir, "design.rds"))
+if (!"check" %in% names(design)) design$check <- FALSE
+if (!"fixed_M" %in% names(design)) design$fixed_M <- FALSE
+asymmetric_design <- design[design$fixed_M & file.exists(design$file), ]   # last section only
+design <- design[!design$check & !design$fixed_M & file.exists(design$file), ]
+
+# JDir families by r
+design$r <- ifelse(design$gamma > 0, (design$a - 1) / design$gamma, NA)
+r_star <- unique(design$r[design$gamma > 0 & !(design$r %in% c(2, 8))])
+oracle_label <- paste0("r* = ", r_star, " (oracle)")
+family_levels <- c("r = 2", "r = 8", oracle_label)
+design$family <- NA
+design$family[design$gamma > 0 & design$r == 2] <- "r = 2"
+design$family[design$gamma > 0 & design$r == 8] <- "r = 8"
+design$family[design$gamma > 0 & !(design$r %in% c(2, 8))] <- oracle_label
+cat(nrow(design), "chains read\n")
+```
+
+```{r read}
+chain_rows <- list()
+conditional_rows <- list()
+size_rows <- list()
+for (i in seq_len(nrow(design))) {
+  job <- design[i, ]
+  result <- readRDS(job$file)
+  M_a <- result$M_a_draws
+  keys <- data.frame(prior = job$prior, a = job$a, gamma = job$gamma, family = job$family,
+                     zeta = job$zeta, chain = job$chain)
+  chain_rows[[length(chain_rows) + 1]] <- data.frame(
+    keys, w1 = result$w1_mean, w1_absorbed = result$w1_absorbed_mean, ari = result$ari_mean,
+    M_a_mean = mean(M_a), p_M_a_true = mean(M_a == M_true))
+
+  # W1 and M_a of each stored (thinned) draw, from the sorted sizes
+  sizes <- result$sorted_sizes
+  draw_M_a <- rowSums(sizes > 0)
+  draw_w1 <- numeric(nrow(sizes))
+  for (s in 1:nrow(sizes)) {
+    K <- max(draw_M_a[s], M_true)
+    estimate <- c(sizes[s, ], rep(0, K))[1:K] / N
+    truth <- c(true_sorted, rep(0, K))[1:K]
+    draw_w1[s] <- sum(abs(estimate - truth)) / M_true
+  }
+  for (k in c(4, 5)) {
+    conditional_rows[[length(conditional_rows) + 1]] <- data.frame(
+      keys, M_a = k, n_draws = sum(draw_M_a == k), n_total = length(draw_M_a),
+      w1_sum = sum(draw_w1[draw_M_a == k]))
+  }
+
+  proportions <- sizes / N
+  for (k in 1:max_rank) {
+    value <- if (k <= ncol(proportions)) proportions[, k] else rep(0, nrow(proportions))
+    size_rows[[length(size_rows) + 1]] <- data.frame(keys, rank = k, value = value)
+  }
+}
+chain_table <- do.call(rbind, chain_rows)
+conditional_table <- do.call(rbind, conditional_rows)
+size_table <- do.call(rbind, size_rows)
+
+add_labels <- function(df) {
+  df$zeta_label <- factor(paste("zeta =", df$zeta), levels = zeta_levels)
+  df$gamma_label <- factor(ifelse(df$gamma > 0, paste("gamma =", df$gamma), NA), levels = gamma_levels)
+  df$family <- factor(df$family, levels = family_levels)
+  df
+}
+chain_table <- add_labels(chain_table)
+conditional_table <- add_labels(conditional_table)
+size_table <- add_labels(size_table)
+
+# every JDir against Dir(1), matched by chain
+reference <- chain_table[chain_table$prior == "Dir(1)", c("zeta", "chain", "w1", "w1_absorbed", "ari")]
+names(reference) <- c("zeta", "chain", "w1_ref", "w1_absorbed_ref", "ari_ref")
+paired <- merge(chain_table[chain_table$gamma > 0, ], reference, by = c("zeta", "chain"))
+paired$relative <- 100 * (paired$w1_ref - paired$w1) / paired$w1_ref
+paired$relative_absorbed <- 100 * (paired$w1_absorbed_ref - paired$w1_absorbed) / paired$w1_absorbed_ref
+paired$ari_difference <- paired$ari - paired$ari_ref
+```
+
+# Priors at M = 5
+
+Prior of each sorted weight (`r format(n_prior, big.mark = ",")` draws per
+prior), grouped by r with $\gamma$ as colour, Dirichlets in grey; black points:
+modal profiles; red dashed: sizes of the five groups. Versions: with and
+without the oracle, all $\gamma$ or $\gamma \in \{1, 3, 10\}$.
+
+```{r fig-priors}
+#| fig-width: 14
+#| fig-height: 4.5
+# modal profile of the JDir kernel r sum log w + 2 sum log|w_l - w_m| (depends on r only)
+jdir_modal_profile <- function(r, M) {
+  negative_log_kernel <- function(par) {
+    w <- exp(c(par, 0))
+    w <- w / sum(w)
+    -(r * sum(log(w)) + 2 * sum(log(as.numeric(dist(w)))))
+  }
+  optimum <- optim(log(M:2), negative_log_kernel, method = "BFGS",
+                   control = list(maxit = 10000, reltol = 1e-14))
+  w <- exp(c(optimum$par, 0))
+  sort(w / sum(w), decreasing = TRUE)
+}
+
+prior_table <- unique(design[, c("prior", "a", "gamma", "r", "family")])
+violin_rows <- list()
+mode_rows <- list()
+set.seed(1)
+for (i in seq_len(nrow(prior_table))) {
+  job <- prior_table[i, ]
+  draws <- rjdir(n_prior, M_true, job$a, job$gamma)
+  sorted_draws <- t(apply(draws, 1, sort, decreasing = TRUE))
+  colour <- if (job$gamma == 0) job$prior else paste("gamma =", job$gamma)
+  panel <- if (job$gamma == 0) "Dirichlet" else job$family
+  violin_rows[[i]] <- data.frame(gamma = job$gamma, panel = panel, colour = colour,
+                                 rank = rep(1:M_true, each = n_prior), value = as.vector(sorted_draws))
+  if (job$gamma > 0) {
+    mode_rows[[length(mode_rows) + 1]] <- data.frame(gamma = job$gamma, panel = panel, colour = colour,
+                                                     rank = 1:M_true, value = jdir_modal_profile(job$r, M_true))
+  }
+}
+violin_df <- do.call(rbind, violin_rows)
+mode_df <- do.call(rbind, mode_rows)
+truth_df <- data.frame(rank = 1:M_true, value = true_sorted)
+
+for (oracle in c(TRUE, FALSE)) {
+  for (gamma_set in names(gamma_sets)) {
+    keep_gamma <- c(0, gamma_sets[[gamma_set]])
+    df <- violin_df[violin_df$gamma %in% keep_gamma, ]
+    modes <- mode_df[mode_df$gamma %in% keep_gamma, ]
+    if (!oracle) {
+      df <- df[df$panel != oracle_label, ]
+      modes <- modes[modes$panel != oracle_label, ]
+    }
+    df$panel <- factor(df$panel, levels = c("Dirichlet", family_levels))
+    modes$panel <- factor(modes$panel, levels = c("Dirichlet", family_levels))
+    df$colour <- factor(df$colour, levels = c(names(dirichlet_colours), gamma_levels))
+    modes$colour <- factor(modes$colour, levels = c(names(dirichlet_colours), gamma_levels))
+    tag <- paste0(if (oracle) "oracle" else "nooracle", "_", gamma_set)
+    p <- ggplot(df, aes(rank, value, fill = colour, group = interaction(rank, colour))) +
+      geom_violin(position = position_dodge(0.85), width = 0.8, scale = "width", linewidth = 0.15,
+                  colour = "grey40") +
+      geom_point(data = modes, aes(rank, value, group = interaction(rank, colour)),
+                 position = position_dodge(0.85), size = 0.7, inherit.aes = FALSE) +
+      geom_segment(data = truth_df, aes(x = rank - 0.45, xend = rank + 0.45, y = value, yend = value),
+                   inherit.aes = FALSE, linetype = "dashed", colour = "red", linewidth = 0.4) +
+      scale_fill_manual(values = c(dirichlet_colours, gamma_colours), drop = TRUE) +
+      scale_x_continuous(breaks = 1:M_true) +
+      facet_wrap(~ panel, nrow = 1) +
+      labs(x = "rank of the weight (1 = largest)", y = "weight", fill = NULL) +
+      theme(legend.position = "bottom", panel.grid.minor.x = element_blank())
+    print(p + labs(title = tag))     # title only in the html, not in the pdf
+    ggsave(file.path(figures_dir, paste0("fig65_priors_", tag, ".pdf")), p, width = 14, height = 4.5,
+           device = cairo_pdf)
+  }
+}
+```
+
+# Relative $W_1$ reduction against Dir(1)
+
+$100\,(W_1^{\text{Dir(1)}} - W_1^{\text{JDir}}) / W_1^{\text{Dir(1)}}$ per
+chain, five groups. Versions: with and without the oracle, all $\gamma$ or
+$\gamma \in \{1, 3, 10\}$, coloured by $\zeta$ ($\gamma$ on the x axis) or by
+$\gamma$ ($\zeta$ in panels).
+
+```{r fig-reduction}
+#| fig-width: 11
+#| fig-height: 4.5
+for (oracle in c(TRUE, FALSE)) {
+  for (gamma_set in names(gamma_sets)) {
+    df <- paired[paired$gamma %in% gamma_sets[[gamma_set]], ]
+    if (!oracle) df <- df[df$family != oracle_label, ]
+    tag <- paste0(if (oracle) "oracle" else "nooracle", "_", gamma_set)
+    lower <- max(-100, min(0, df$relative))
+    upper <- max(df$relative) * 1.05
+
+    # colour by zeta, gamma on the x axis within each r
+    p <- ggplot(df, aes(factor(gamma), relative, fill = zeta_label)) +
+      geom_hline(yintercept = 0, colour = "grey40") +
+      geom_boxplot(outlier.size = 0.4, linewidth = 0.25, position = position_dodge(0.85), width = 0.8) +
+      scale_fill_manual(values = zeta_colours) +
+      coord_cartesian(ylim = c(lower, upper)) +
+      facet_grid(~ family, scales = "free_x", space = "free_x") +
+      labs(x = expression(gamma), y = expression("relative" ~ W[1] ~ "reduction vs Dir(1) (%)"), fill = NULL,
+           title = paste("by zeta,", tag)) +
+      theme(legend.position = "bottom")
+    print(p)
+    ggsave(file.path(figures_dir, paste0("fig65_reduction_byzeta_", tag, ".pdf")), p,
+           width = 11, height = 4.5, device = cairo_pdf)
+
+    # colour by gamma, r on the x axis, zeta in panels
+    p <- ggplot(df, aes(family, relative, fill = gamma_label)) +
+      geom_hline(yintercept = 0, colour = "grey40") +
+      geom_boxplot(outlier.size = 0.4, linewidth = 0.25, position = position_dodge(0.85), width = 0.8) +
+      scale_fill_manual(values = gamma_colours, drop = TRUE) +
+      coord_cartesian(ylim = c(lower, upper)) +
+      facet_wrap(~ zeta_label, nrow = 1) +
+      labs(x = NULL, y = expression("relative" ~ W[1] ~ "reduction vs Dir(1) (%)"), fill = NULL,
+           title = paste("by gamma,", tag)) +
+      theme(legend.position = "bottom")
+    print(p)
+    ggsave(file.path(figures_dir, paste0("fig65_reduction_bygamma_", tag, ".pdf")), p,
+           width = 11, height = 4.5, device = cairo_pdf)
+  }
+}
+```
+
+## With the Dirichlet priors
+
+As the first version (by $\zeta$, all $\gamma$), plus a block on the left with
+the other Dirichlet priors against Dir(1), in grey shades of $\zeta$; with and
+without the oracle.
+
+```{r fig-reduction-dirichlet}
+#| fig-width: 14
+#| fig-height: 4.5
+dirichlet_paired <- merge(chain_table[chain_table$gamma == 0 & chain_table$prior != "Dir(1)", ], reference,
+                          by = c("zeta", "chain"))
+dirichlet_paired$relative <- 100 * (dirichlet_paired$w1_ref - dirichlet_paired$w1) / dirichlet_paired$w1_ref
+grey_fills <- setNames(c("grey85", "grey60", "grey35"), paste("Dirichlet, zeta =", zeta_values))
+for (oracle in c(TRUE, FALSE)) {
+  jdir_paired <- if (oracle) paired else paired[paired$family != oracle_label, ]
+  block_df <- rbind(
+    data.frame(panel = "Dirichlet", x = dirichlet_paired$prior, relative = dirichlet_paired$relative,
+               fill = paste("Dirichlet, zeta =", dirichlet_paired$zeta)),
+    data.frame(panel = as.character(jdir_paired$family), x = as.character(jdir_paired$gamma),
+               relative = jdir_paired$relative, fill = paste("zeta =", jdir_paired$zeta)))
+  block_df$panel <- factor(block_df$panel, levels = c("Dirichlet", family_levels))
+  block_df$x <- factor(block_df$x, levels = c("Dir(0.1)", "Dir(3)", "Dir(5)", "Dir(10)", "1", "2", "3", "5", "10"))
+  lower <- max(-100, min(0, block_df$relative))
+  upper <- max(block_df$relative) * 1.05
+  tag <- if (oracle) "oracle" else "nooracle"
+  p <- ggplot(block_df, aes(x, relative, fill = fill)) +
+    geom_hline(yintercept = 0, colour = "grey40") +
+    geom_boxplot(outlier.size = 0.4, linewidth = 0.25, position = position_dodge(0.85), width = 0.8) +
+    scale_fill_manual(values = c(grey_fills, zeta_colours), breaks = zeta_levels) +
+    coord_cartesian(ylim = c(lower, upper)) +
+    facet_grid(~ panel, scales = "free_x", space = "free_x") +
+    labs(x = expression(gamma), y = expression("relative" ~ W[1] ~ "reduction vs Dir(1) (%)"), fill = NULL) +
+    theme(legend.position = "bottom")
+  print(p + labs(title = tag))     # title only in the html, not in the pdf
+  ggsave(file.path(figures_dir, paste0("fig65_reduction_byzeta_", tag, "_gall_dir.pdf")), p,
+         width = if (oracle) 14 else 11, height = 4.5, device = cairo_pdf)
+}
+```
+
+## Reduction against $\gamma$
+
+Median and interquartile range over the 10 chains, one line per $\zeta$; top
+row five groups, bottom row the outer membrane absorbed into pp.
+
+```{r fig-reduction-curve}
+#| fig-width: 10
+#| fig-height: 6
+curve_rows <- list()
+for (metric in c("relative", "relative_absorbed")) {
+  curve_rows[[metric]] <- paired |>
+    group_by(family, gamma, zeta_label) |>
+    summarise(median = median(.data[[metric]]), lower = quantile(.data[[metric]], 0.25),
+              upper = quantile(.data[[metric]], 0.75), .groups = "drop") |>
+    mutate(metric = if (metric == "relative") "five groups" else "om absorbed into pp")
+}
+curve_df <- do.call(rbind, curve_rows)
+for (oracle in c(TRUE, FALSE)) {
+  df <- if (oracle) curve_df else curve_df[curve_df$family != oracle_label, ]
+  tag <- if (oracle) "oracle" else "nooracle"
+  p <- ggplot(df, aes(gamma, median, colour = zeta_label)) +
+    geom_hline(yintercept = 0, colour = "grey40") +
+    geom_line(linewidth = 0.5) +
+    geom_pointrange(aes(ymin = lower, ymax = upper), size = 0.25) +
+    scale_colour_manual(values = zeta_colours) +
+    scale_x_continuous(trans = "log10", breaks = c(1, 2, 3, 5, 10)) +
+    facet_grid(metric ~ family) +
+    labs(x = expression(gamma), y = expression("relative" ~ W[1] ~ "reduction vs Dir(1) (%)"), colour = NULL,
+         title = tag) +
+    theme(legend.position = "bottom", panel.grid.minor = element_blank())
+  print(p)
+  ggsave(file.path(figures_dir, paste0("fig65_reduction_curve_", tag, ".pdf")), p,
+         width = 10, height = 6, device = cairo_pdf)
+}
+```
+
+# Sorted cluster sizes
+
+Posterior mean and 90% interval of the sorted cluster proportions, pooled over
+the 10 chains; JDirs coloured by $\gamma$, Dirichlets in grey; crosses: sizes
+of the five groups.
+
+```{r fig-sizes}
+#| fig-width: 12
+#| fig-height: 8
+size_df <- size_table |>
+  group_by(prior, gamma, gamma_label, family, zeta_label, rank) |>
+  summarise(mean = mean(value), lower = quantile(value, 0.05), upper = quantile(value, 0.95),
+            .groups = "drop")
+size_df$panel <- ifelse(size_df$gamma == 0, "Dirichlet", as.character(size_df$family))
+size_df$colour <- ifelse(size_df$gamma == 0, size_df$prior, as.character(size_df$gamma_label))
+truth_rank_df <- data.frame(rank = 1:max_rank, value = c(true_sorted, rep(0, max_rank - M_true)))
+for (oracle in c(TRUE, FALSE)) {
+  df <- if (oracle) size_df else size_df[size_df$panel != oracle_label, ]
+  df$panel <- factor(df$panel, levels = c("Dirichlet", family_levels))
+  df$colour <- factor(df$colour, levels = c(names(dirichlet_colours), gamma_levels))
+  tag <- if (oracle) "oracle" else "nooracle"
+  p <- ggplot(df, aes(rank, mean, colour = colour)) +
+    geom_pointrange(aes(ymin = lower, ymax = upper), position = position_dodge(0.7), size = 0.15) +
+    geom_point(data = truth_rank_df, aes(rank, value), inherit.aes = FALSE, shape = 4, size = 2) +
+    scale_colour_manual(values = c(dirichlet_colours, gamma_colours)) +
+    scale_x_continuous(breaks = 1:max_rank) +
+    facet_grid(zeta_label ~ panel) +
+    labs(x = "rank of the cluster (1 = largest)", y = "cluster proportion", colour = NULL, title = tag) +
+    theme(legend.position = "bottom", panel.grid.minor.x = element_blank())
+  print(p)
+  ggsave(file.path(figures_dir, paste0("fig65_sizes_", tag, ".pdf")), p, width = 12, height = 8,
+         device = cairo_pdf)
+}
+```
+
+## Sorted cluster sizes at $\zeta = 0.1$, four versions
+
+No oracle. JDirs labelled by r, with $a = 1 + \gamma r$; Dir(1) is the reference.
+
+```{r fig-sizes-zeta}
+#| fig-width: 12
+#| fig-height: 4.5
+size_zeta <- size_df[size_df$zeta_label == "zeta = 0.1" & size_df$panel != oracle_label, ]
+truth_ranks <- truth_rank_df[truth_rank_df$rank <= M_true, ]
+
+# (1) all priors, one panel per group of priors
+df <- size_zeta
+df$panel <- factor(df$panel, levels = c("Dirichlet", family_levels))
+df$colour <- factor(df$colour, levels = c(names(dirichlet_colours), gamma_levels))
+p <- ggplot(df, aes(rank, mean, colour = colour)) +
+  geom_pointrange(aes(ymin = lower, ymax = upper), position = position_dodge(0.7), size = 0.2) +
+  geom_point(data = truth_rank_df, aes(rank, value), inherit.aes = FALSE, shape = 4, size = 2.5) +
+  scale_colour_manual(values = c(dirichlet_colours, gamma_colours)) +
+  scale_x_continuous(breaks = 1:max_rank) +
+  facet_wrap(~ panel, nrow = 1) +
+  labs(x = "rank of the cluster (1 = largest)", y = "cluster proportion", colour = NULL) +
+  theme(legend.position = "bottom", panel.grid.minor.x = element_blank())
+print(p + labs(title = "(1) zeta = 0.1"))
+ggsave(file.path(figures_dir, "fig65_sizes_zeta01.pdf"), p, width = 12, height = 4.5, device = cairo_pdf)
+
+# Dir(1) and the two r families, one panel per gamma (Dir(1) repeated in every panel)
+prior_type_colours <- c("Dir(1)" = "grey50", "JDir, r = 2" = "#e6550d", "JDir, r = 8" = "#3182bd")
+gamma_rows <- list()
+for (g in c(1, 2, 3, 5, 10)) {
+  jdir_rows <- size_zeta[size_zeta$gamma == g, ]
+  dir_rows <- size_zeta[size_zeta$prior == "Dir(1)", ]
+  gamma_rows[[length(gamma_rows) + 1]] <- data.frame(
+    gamma_panel = paste("gamma =", g),
+    prior_type = c(rep("Dir(1)", nrow(dir_rows)), paste("JDir,", as.character(jdir_rows$family))),
+    rank = c(dir_rows$rank, jdir_rows$rank), mean = c(dir_rows$mean, jdir_rows$mean),
+    lower = c(dir_rows$lower, jdir_rows$lower), upper = c(dir_rows$upper, jdir_rows$upper))
+}
+gamma_df <- do.call(rbind, gamma_rows)
+gamma_df <- gamma_df[gamma_df$rank <= M_true, ]
+gamma_df$gamma_panel <- factor(gamma_df$gamma_panel, levels = paste("gamma =", c(1, 2, 3, 5, 10)))
+gamma_df$prior_type <- factor(gamma_df$prior_type, levels = names(prior_type_colours))
+gamma_df$truth <- true_sorted[gamma_df$rank]
+
+# (2) faceted by gamma
+p <- ggplot(gamma_df, aes(rank, mean, colour = prior_type)) +
+  geom_pointrange(aes(ymin = lower, ymax = upper), position = position_dodge(0.6), size = 0.2) +
+  geom_point(data = truth_ranks, aes(rank, value), inherit.aes = FALSE, shape = 4, size = 2.5) +
+  scale_colour_manual(values = prior_type_colours) +
+  scale_x_continuous(breaks = 1:M_true) +
+  facet_wrap(~ gamma_panel, nrow = 1) +
+  labs(x = "rank of the cluster (1 = largest)", y = "cluster proportion", colour = NULL) +
+  theme(legend.position = "bottom", panel.grid.minor.x = element_blank())
+print(p + labs(title = "(2) zeta = 0.1, by gamma"))
+ggsave(file.path(figures_dir, "fig65_sizes_zeta01_bygamma.pdf"), p, width = 12, height = 4, device = cairo_pdf)
+
+# (3) faceted by gamma, error against the true size of each rank
+p <- ggplot(gamma_df, aes(rank, mean - truth, colour = prior_type)) +
+  geom_hline(yintercept = 0, colour = "grey40") +
+  geom_pointrange(aes(ymin = lower - truth, ymax = upper - truth), position = position_dodge(0.6), size = 0.2) +
+  scale_colour_manual(values = prior_type_colours) +
+  scale_x_continuous(breaks = 1:M_true) +
+  facet_wrap(~ gamma_panel, nrow = 1) +
+  labs(x = "rank of the cluster (1 = largest)", y = "cluster proportion minus true size", colour = NULL) +
+  theme(legend.position = "bottom", panel.grid.minor.x = element_blank())
+print(p + labs(title = "(3) zeta = 0.1, error by rank, by gamma"))
+ggsave(file.path(figures_dir, "fig65_sizes_zeta01_error_bygamma.pdf"), p, width = 12, height = 4,
+       device = cairo_pdf)
+
+# (4) one panel per rank, posterior mean against gamma; grey dashed: Dir(1), red dashed: truth
+rank_df <- gamma_df[gamma_df$prior_type != "Dir(1)", ]
+rank_df$gamma <- as.numeric(sub("gamma = ", "", as.character(rank_df$gamma_panel)))
+rank_df$rank_label <- paste("rank", rank_df$rank)
+dir_ranks <- unique(gamma_df[gamma_df$prior_type == "Dir(1)", c("rank", "mean")])
+dir_ranks$rank_label <- paste("rank", dir_ranks$rank)
+truth_ranks$rank_label <- paste("rank", truth_ranks$rank)
+p <- ggplot(rank_df, aes(gamma, mean, colour = prior_type)) +
+  geom_hline(data = dir_ranks, aes(yintercept = mean), colour = "grey50", linetype = "dashed") +
+  geom_hline(data = truth_ranks, aes(yintercept = value), colour = "red", linetype = "dashed") +
+  geom_line(linewidth = 0.5) +
+  geom_pointrange(aes(ymin = lower, ymax = upper), size = 0.2, position = position_dodge(0.05)) +
+  scale_colour_manual(values = prior_type_colours[-1]) +
+  scale_x_continuous(trans = "log10", breaks = c(1, 2, 3, 5, 10)) +
+  facet_wrap(~ rank_label, nrow = 1, scales = "free_y") +
+  labs(x = expression(gamma), y = "cluster proportion", colour = NULL) +
+  theme(legend.position = "bottom", panel.grid.minor = element_blank())
+print(p + labs(title = "(4) zeta = 0.1, by rank (grey dashed: Dir(1), red dashed: truth)"))
+ggsave(file.path(figures_dir, "fig65_sizes_zeta01_byrank.pdf"), p, width = 12, height = 3.5, device = cairo_pdf)
+```
+
+# Number of clusters $M_a$
+
+Posterior mean of $M_a$ and $P(M_a = 5)$, averaged over the 10 chains;
+dashed: Dir(1).
+
+```{r fig-Ma}
+#| fig-width: 10
+#| fig-height: 6
+Ma_df <- chain_table |>
+  group_by(prior, gamma, family, zeta_label) |>
+  summarise(`mean of M_a` = mean(M_a_mean), `P(M_a = 5)` = mean(p_M_a_true), .groups = "drop")
+Ma_long <- rbind(
+  data.frame(Ma_df[, c("prior", "gamma", "family", "zeta_label")], measure = "mean of M_a", value = Ma_df$`mean of M_a`),
+  data.frame(Ma_df[, c("prior", "gamma", "family", "zeta_label")], measure = "P(M_a = 5)", value = Ma_df$`P(M_a = 5)`))
+Ma_reference <- Ma_long[Ma_long$prior == "Dir(1)", ]
+Ma_reference$family <- NULL     # without a family column the line is drawn in every panel
+Ma_jdir <- Ma_long[Ma_long$gamma > 0, ]
+for (oracle in c(TRUE, FALSE)) {
+  df <- if (oracle) Ma_jdir else Ma_jdir[Ma_jdir$family != oracle_label, ]
+  tag <- if (oracle) "oracle" else "nooracle"
+  p <- ggplot(df, aes(gamma, value, colour = zeta_label)) +
+    geom_hline(data = Ma_reference, aes(yintercept = value, colour = zeta_label), linetype = "dashed",
+               linewidth = 0.4) +
+    geom_line(linewidth = 0.5) +
+    geom_point(size = 1.5) +
+    scale_colour_manual(values = zeta_colours) +
+    scale_x_continuous(trans = "log10", breaks = c(1, 2, 3, 5, 10)) +
+    facet_grid(measure ~ family, scales = "free_y") +
+    labs(x = expression(gamma), y = NULL, colour = NULL, title = tag) +
+    theme(legend.position = "bottom", panel.grid.minor = element_blank())
+  print(p)
+  ggsave(file.path(figures_dir, paste0("fig65_Ma_", tag, ".pdf")), p, width = 10, height = 6,
+         device = cairo_pdf)
+}
+```
+
+# Check: $W_1$ at fixed $M_a$
+
+Mean $W_1$ over the stored draws with $M_a = 4$ and with $M_a = 5$, pooled over
+the 10 chains; dashed: Dir(1) at the same $M_a$. If the JDir stays below the
+dashed line, the gain is in the sizes and not only in the number of clusters.
+
+```{r fig-conditional}
+#| fig-width: 10
+#| fig-height: 6
+conditional_df <- conditional_table |>
+  group_by(prior, gamma, family, zeta_label, M_a) |>
+  summarise(w1 = sum(w1_sum) / sum(n_draws), share = sum(n_draws) / sum(n_total), .groups = "drop")
+conditional_df$M_a_label <- paste("M_a =", conditional_df$M_a)
+conditional_reference <- conditional_df[conditional_df$prior == "Dir(1)", ]
+conditional_reference$family <- NULL
+p <- ggplot(conditional_df[conditional_df$gamma > 0, ], aes(gamma, w1, colour = zeta_label)) +
+  geom_hline(data = conditional_reference, aes(yintercept = w1, colour = zeta_label), linetype = "dashed",
+             linewidth = 0.4) +
+  geom_line(linewidth = 0.5) +
+  geom_point(size = 1.5) +
+  scale_colour_manual(values = zeta_colours) +
+  scale_x_continuous(trans = "log10", breaks = c(1, 2, 3, 5, 10)) +
+  facet_grid(M_a_label ~ family) +
+  labs(x = expression(gamma), y = expression("mean" ~ W[1] ~ "given" ~ M[a]), colour = NULL) +
+  theme(legend.position = "bottom", panel.grid.minor = element_blank())
+print(p)
+ggsave(file.path(figures_dir, "fig65_conditional_w1.pdf"), p, width = 10, height = 6, device = cairo_pdf)
+
+conditional_wide <- merge(
+  conditional_df[conditional_df$M_a == 4, c("prior", "zeta_label", "w1", "share")],
+  conditional_df[conditional_df$M_a == 5, c("prior", "zeta_label", "w1", "share")],
+  by = c("prior", "zeta_label"), suffixes = c("_Ma4", "_Ma5"))
+knitr::kable(conditional_wide[order(conditional_wide$zeta_label, conditional_wide$prior), ], digits = 3,
+             row.names = FALSE)
+```
+
+# Adjusted Rand index
+
+Posterior mean ARI against the five groups, averaged over the 10 chains, and
+the difference JDir minus Dir(1) per matched chain.
+
+```{r ari}
+#| fig-width: 11
+#| fig-height: 4.5
+ari_df <- chain_table |>
+  group_by(prior, zeta_label) |>
+  summarise(ari = mean(ari), .groups = "drop")
+ari_wide <- data.frame(prior = unique(chain_table$prior))
+for (z in zeta_levels) {
+  ari_wide[[z]] <- ari_df$ari[match(paste(ari_wide$prior, z), paste(ari_df$prior, ari_df$zeta_label))]
+}
+knitr::kable(ari_wide, digits = 3, row.names = FALSE)
+
+p <- ggplot(paired, aes(family, ari_difference, fill = gamma_label)) +
+  geom_hline(yintercept = 0, colour = "grey40") +
+  geom_boxplot(outlier.size = 0.4, linewidth = 0.25, position = position_dodge(0.85), width = 0.8) +
+  scale_fill_manual(values = gamma_colours) +
+  facet_wrap(~ zeta_label, nrow = 1) +
+  labs(x = NULL, y = "ARI difference, JDir minus Dir(1)", fill = NULL) +
+  theme(legend.position = "bottom")
+print(p)
+ggsave(file.path(figures_dir, "fig65_ari_difference.pdf"), p, width = 11, height = 4.5, device = cairo_pdf)
+```
+
+# Report only: asymmetric Dirichlet priors on the true profile
+
+Two asymmetric Dirichlet priors centred on the sizes of the five groups, run
+with $M = 5$ fixed (every other prior has variable $M$), each $\alpha_k$ tied
+to component $k$. Compared with the variable-$M$ Dir(1) chains with the same
+seed; no oracle.
+
+```{r asymmetric-read}
+asymmetric_rows <- list()
+asymmetric_size_rows <- list()
+for (i in seq_len(nrow(asymmetric_design))) {
+  job <- asymmetric_design[i, ]
+  result <- readRDS(job$file)
+  M_a <- result$M_a_draws
+  asymmetric_rows[[length(asymmetric_rows) + 1]] <- data.frame(
+    prior = job$prior, mass = job$mass, zeta = job$zeta, chain = job$chain, w1 = result$w1_mean,
+    w1_absorbed = result$w1_absorbed_mean, M_a_mean = mean(M_a), p_M_a_true = mean(M_a == M_true))
+  proportions <- result$sorted_sizes / N
+  for (k in 1:max_rank) {
+    value <- if (k <= ncol(proportions)) proportions[, k] else rep(0, nrow(proportions))
+    asymmetric_size_rows[[length(asymmetric_size_rows) + 1]] <- data.frame(
+      prior = job$prior, zeta_label = paste("zeta =", job$zeta), rank = k, value = value)
+  }
+}
+asymmetric_table <- do.call(rbind, asymmetric_rows)
+asymmetric_labels <- unique(asymmetric_table$prior[order(asymmetric_table$mass)])   # less, more concentrated
+asymmetric_colours <- setNames(c("#bcbddc", "#54278f"), asymmetric_labels)
+
+asymmetric_paired <- merge(asymmetric_table, reference, by = c("zeta", "chain"))
+asymmetric_paired$relative <- 100 * (asymmetric_paired$w1_ref - asymmetric_paired$w1) / asymmetric_paired$w1_ref
+asymmetric_paired$relative_absorbed <- 100 * (asymmetric_paired$w1_absorbed_ref - asymmetric_paired$w1_absorbed) /
+  asymmetric_paired$w1_absorbed_ref
+
+knitr::kable(asymmetric_table |> group_by(prior, zeta) |>
+               summarise(w1 = mean(w1), w1_absorbed = mean(w1_absorbed), M_a_mean = mean(M_a_mean),
+                         p_M_a_5 = mean(p_M_a_true), .groups = "drop"),
+             digits = 3)
+```
+
+## Priors at M = 5
+
+```{r asymmetric-priors}
+#| fig-width: 12
+#| fig-height: 4.5
+asymmetric_violin_rows <- list()
+set.seed(3)
+for (label in asymmetric_labels) {
+  mass <- asymmetric_table$mass[asymmetric_table$prior == label][1]
+  alpha <- 1 + mass * M_true * true_sorted
+  gamma_draws <- matrix(rgamma(n_prior * M_true, shape = rep(alpha, each = n_prior)), n_prior, M_true)
+  sorted_draws <- t(apply(gamma_draws / rowSums(gamma_draws), 1, sort, decreasing = TRUE))
+  asymmetric_violin_rows[[label]] <- data.frame(gamma = 0, panel = "Dirichlet", colour = label,
+                                                rank = rep(1:M_true, each = n_prior),
+                                                value = as.vector(sorted_draws))
+}
+df <- rbind(violin_df[violin_df$panel != oracle_label, ], do.call(rbind, asymmetric_violin_rows))
+modes <- mode_df[mode_df$panel != oracle_label, ]
+df$panel <- factor(df$panel, levels = c("Dirichlet", family_levels))
+modes$panel <- factor(modes$panel, levels = c("Dirichlet", family_levels))
+df$colour <- factor(df$colour, levels = c(names(dirichlet_colours), asymmetric_labels, gamma_levels))
+modes$colour <- factor(modes$colour, levels = levels(df$colour))
+p <- ggplot(df, aes(rank, value, fill = colour, group = interaction(rank, colour))) +
+  geom_violin(position = position_dodge(0.85), width = 0.8, scale = "width", linewidth = 0.15, colour = "grey40") +
+  geom_point(data = modes, aes(rank, value, group = interaction(rank, colour)),
+             position = position_dodge(0.85), size = 0.7, inherit.aes = FALSE) +
+  geom_segment(data = truth_df, aes(x = rank - 0.45, xend = rank + 0.45, y = value, yend = value),
+               inherit.aes = FALSE, linetype = "dashed", colour = "red", linewidth = 0.4) +
+  scale_fill_manual(values = c(dirichlet_colours, asymmetric_colours, gamma_colours), drop = TRUE) +
+  scale_x_continuous(breaks = 1:M_true) +
+  facet_wrap(~ panel, nrow = 1) +
+  labs(x = "rank of the weight (1 = largest)", y = "weight", fill = NULL) +
+  theme(legend.position = "bottom", panel.grid.minor.x = element_blank())
+print(p)
+ggsave(file.path(figures_dir, "report_asym_priors.pdf"), p, width = 12, height = 4.5, device = cairo_pdf)
+```
+
+## Relative $W_1$ reduction against Dir(1)
+
+```{r asymmetric-reduction}
+#| fig-width: 13
+#| fig-height: 5
+jdir_paired <- paired[paired$family != oracle_label, ]
+block_df <- rbind(
+  data.frame(panel = "Dirichlet", x = dirichlet_paired$prior, relative = dirichlet_paired$relative,
+             fill = paste("Dirichlet, zeta =", dirichlet_paired$zeta)),
+  data.frame(panel = "Dirichlet", x = asymmetric_paired$prior, relative = asymmetric_paired$relative,
+             fill = paste("Dirichlet, zeta =", asymmetric_paired$zeta)),
+  data.frame(panel = as.character(jdir_paired$family), x = as.character(jdir_paired$gamma),
+             relative = jdir_paired$relative, fill = paste("zeta =", jdir_paired$zeta)))
+block_df$panel <- factor(block_df$panel, levels = c("Dirichlet", family_levels))
+block_df$x <- factor(block_df$x, levels = c("Dir(0.1)", "Dir(3)", "Dir(5)", "Dir(10)", asymmetric_labels,
+                                            "1", "2", "3", "5", "10"))
+lower <- max(-100, min(0, block_df$relative))
+upper <- max(block_df$relative) * 1.05
+p <- ggplot(block_df, aes(x, relative, fill = fill)) +
+  geom_hline(yintercept = 0, colour = "grey40") +
+  geom_boxplot(outlier.size = 0.4, linewidth = 0.25, position = position_dodge(0.85), width = 0.8) +
+  scale_fill_manual(values = c(grey_fills, zeta_colours), breaks = zeta_levels) +
+  coord_cartesian(ylim = c(lower, upper)) +
+  facet_grid(~ panel, scales = "free_x", space = "free_x") +
+  labs(x = expression(gamma), y = expression("relative" ~ W[1] ~ "reduction vs Dir(1) (%)"), fill = NULL) +
+  theme(legend.position = "bottom", axis.text.x = element_text(angle = 30, hjust = 1))
+print(p)
+ggsave(file.path(figures_dir, "report_asym_reduction.pdf"), p, width = 13, height = 5, device = cairo_pdf)
+```
+
+## Reduction against $\gamma$
+
+Dashed and dotted: median reduction of the two asymmetric Dirichlet priors, per
+$\zeta$.
+
+```{r asymmetric-curve}
+#| fig-width: 9
+#| fig-height: 6
+asymmetric_curve_rows <- list()
+for (metric in c("relative", "relative_absorbed")) {
+  asymmetric_curve_rows[[metric]] <- asymmetric_paired |>
+    group_by(prior, zeta) |>
+    summarise(median = median(.data[[metric]]), .groups = "drop") |>
+    mutate(metric = if (metric == "relative") "five groups" else "om absorbed into pp",
+           zeta_label = factor(paste("zeta =", zeta), levels = zeta_levels),
+           prior = factor(prior, levels = asymmetric_labels))
+}
+asymmetric_curve <- do.call(rbind, asymmetric_curve_rows)
+p <- ggplot(curve_df[curve_df$family != oracle_label, ], aes(gamma, median, colour = zeta_label)) +
+  geom_hline(yintercept = 0, colour = "grey40") +
+  geom_hline(data = asymmetric_curve, aes(yintercept = median, colour = zeta_label, linetype = prior),
+             linewidth = 0.4) +
+  geom_line(linewidth = 0.5) +
+  geom_pointrange(aes(ymin = lower, ymax = upper), size = 0.25) +
+  scale_colour_manual(values = zeta_colours) +
+  scale_linetype_manual(values = setNames(c("dashed", "dotted"), asymmetric_labels)) +
+  scale_x_continuous(trans = "log10", breaks = c(1, 2, 3, 5, 10)) +
+  facet_grid(metric ~ family) +
+  labs(x = expression(gamma), y = expression("relative" ~ W[1] ~ "reduction vs Dir(1) (%)"), colour = NULL,
+       linetype = NULL) +
+  theme(legend.position = "bottom", legend.box = "vertical", panel.grid.minor = element_blank())
+print(p)
+ggsave(file.path(figures_dir, "report_asym_curve.pdf"), p, width = 9, height = 6, device = cairo_pdf)
+```
+
+## Sorted cluster sizes
+
+```{r asymmetric-sizes}
+#| fig-width: 12
+#| fig-height: 8
+asymmetric_size_df <- do.call(rbind, asymmetric_size_rows) |>
+  group_by(prior, zeta_label, rank) |>
+  summarise(mean = mean(value), lower = quantile(value, 0.05), upper = quantile(value, 0.95), .groups = "drop")
+df <- rbind(
+  data.frame(panel = size_df$panel, colour = size_df$colour, zeta_label = as.character(size_df$zeta_label),
+             rank = size_df$rank, mean = size_df$mean, lower = size_df$lower, upper = size_df$upper),
+  data.frame(panel = "Dirichlet", colour = asymmetric_size_df$prior, zeta_label = asymmetric_size_df$zeta_label,
+             rank = asymmetric_size_df$rank, mean = asymmetric_size_df$mean, lower = asymmetric_size_df$lower,
+             upper = asymmetric_size_df$upper))
+df <- df[df$panel != oracle_label, ]
+df$panel <- factor(df$panel, levels = c("Dirichlet", family_levels))
+df$colour <- factor(df$colour, levels = c(names(dirichlet_colours), asymmetric_labels, gamma_levels))
+df$zeta_label <- factor(df$zeta_label, levels = zeta_levels)
+p <- ggplot(df, aes(rank, mean, colour = colour)) +
+  geom_pointrange(aes(ymin = lower, ymax = upper), position = position_dodge(0.75), size = 0.15) +
+  geom_point(data = truth_rank_df, aes(rank, value), inherit.aes = FALSE, shape = 4, size = 2) +
+  scale_colour_manual(values = c(dirichlet_colours, asymmetric_colours, gamma_colours)) +
+  scale_x_continuous(breaks = 1:max_rank) +
+  facet_grid(zeta_label ~ panel) +
+  labs(x = "rank of the cluster (1 = largest)", y = "cluster proportion", colour = NULL) +
+  theme(legend.position = "bottom", panel.grid.minor.x = element_blank())
+print(p)
+ggsave(file.path(figures_dir, "report_asym_sizes.pdf"), p, width = 12, height = 8, device = cairo_pdf)
+```

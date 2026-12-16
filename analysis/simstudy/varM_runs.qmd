@@ -1,0 +1,251 @@
+---
+title: "Section 6.4 runs: variable M"
+format:
+  html:
+    embed-resources: true
+    toc: true
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+Runs for Section 6.4, on the datasets of Section 6.3 (`results/fixedM/datasets.rds`).
+Every chain is saved as its own rds file and skipped if the file exists. With
+`pilot <- TRUE` only the pilot runs (Gaussian clusters, 3 sd, replicate 1,
+both profiles); its chains are part of the full design and are reused.
+
+- **Data**: the 6.3 datasets ($M^{\text{true}} = 4$, steep and flat profiles,
+  Gaussian and skewed clusters) at separations 2.5, 3, 3.5 and 4.5 sd, 10
+  replicates.
+- **Priors**: Dir($a$) and JDir($a$, $\gamma$, $r$) for $a \in \{0.01, 0.03, 0.1, 0.5, 1, 3, 5\}$ ($a < 0.5$ only for Gaussian clusters, steep profile, 3 sd; $a = 0.01$ with GE locations only; the $a < 0.5$ GE runs also with $\lambda = 1, 5, 10$) and
+  $\gamma \in \{0, 0.5, 1\}$, $r = (a - 1)/\gamma$; plus JDir(true mode, 2) of 6.3.
+- **Model**: $M - 1 \sim \text{Poisson}(3)$, GE($\zeta = 1$) or iid $N(0, I)$
+  locations, inverse-Wishart default; $\gamma$ and $\zeta$ fixed. Birth-death:
+  partially marginal move for $a > 1$, conditional move otherwise.
+- **Chains**: two per prior, location prior and dataset, from a random
+  allocation on 1 and on 10 clusters; the same two starts for every prior.
+
+```{r setup}
+library(parallel)
+library(ggplot2)
+
+pkg_root <- rprojroot::find_package_root_file()
+devtools::load_all(pkg_root, quiet = TRUE)
+
+pilot <- FALSE
+
+fixedM_dir <- file.path(pkg_root, "analysis", "simstudy", "results", "fixedM")
+results_dir <- file.path(pkg_root, "analysis", "simstudy", "results", "varM")
+fits_dir <- file.path(results_dir, "fits")
+dir.create(fits_dir, recursive = TRUE, showWarnings = FALSE)
+
+datasets <- readRDS(file.path(fixedM_dir, "datasets.rds"))
+r_star <- readRDS(file.path(fixedM_dir, "r_star.rds"))
+
+M_true <- 4
+D <- 2
+shapes <- c("Gaussian", "skewed")
+profiles <- c("steep", "flat")
+separation_grid <- c(2.5, 3, 3.5, 4.5)
+n_reps <- 10
+start_clusters <- c(1, 10)   # chain 1 starts on 1 cluster, chain 2 on 10
+a_values <- c(0.01, 0.03, 0.1, 0.5, 1, 3, 5)
+gamma_values <- c(0, 0.5, 1)
+zeta <- 1                    # GE location repulsion, fixed
+n_burn <- 5000
+n_save <- 5000
+n_keep <- 1000               # thinned sorted-size draws stored per chain
+weights_n_rep <- 10          # Dirichlet-proposal MH steps for the weights per iteration (gamma > 0)
+n_cores <- detectCores() - 2
+```
+
+```{r design}
+design <- NULL
+for (shape in shapes) {
+  for (profile in profiles) {
+    r <- r_star$r_star[r_star$profile == profile]
+    priors <- data.frame(a = rep(a_values, each = length(gamma_values)),
+                         gamma = rep(gamma_values, length(a_values)))
+    priors$prior <- ifelse(priors$gamma == 0, sprintf("Dir(%g)", priors$a),
+                           sprintf("JDir(%g, %g, %g)", priors$a, priors$gamma,
+                                   (priors$a - 1) / priors$gamma))
+    priors <- rbind(priors, data.frame(a = 1 + 2 * r, gamma = 2, prior = "JDir(true mode, 2)"))
+    prefix <- if (shape == "Gaussian") profile else paste0("skewed_", profile)
+    for (separation in separation_grid) {
+      for (rep in 1:n_reps) {
+        for (chain in seq_along(start_clusters)) {
+          for (locations in c("GE", "iid")) {
+            key <- sprintf("%s_s%.2f_rep%02d", prefix, separation, rep)
+            design <- rbind(design, data.frame(shape = shape, profile = profile,
+                                               separation = separation, rep = rep, chain = chain,
+                                               start_clusters = start_clusters[chain],
+                                               data_key = key, locations = locations, priors))
+          }
+        }
+      }
+    }
+  }
+}
+prior_levels <- unique(design$prior)
+prior_id <- gsub("[() ]", "", gsub(", ", "_", design$prior))
+design$file <- file.path(fits_dir, sprintf("%s_chain%d_%s_%s.rds", design$data_key, design$chain,
+                                           prior_id, design$locations))
+# a = 0.01, 0.03 and 0.1 only in the cell shown in the M / M_a figures; a = 0.01 with GE locations only
+small_a_cell <- design$shape == "Gaussian" & design$profile == "steep" & design$separation == 3
+design <- design[design$a >= 0.5 | small_a_cell, ]
+design <- design[!(design$a == 0.01 & design$locations == "iid"), ]
+# Poisson rate of the prior on M: 3 everywhere; the small-a GE runs also with lambda = 1, 5 and 10
+design$lambda <- 3
+lambda_source <- design[design$a < 0.5 & design$locations == "GE", ]
+for (lambda in c(1, 5, 10)) {
+  rows <- lambda_source
+  rows$lambda <- lambda
+  rows$file <- sub("\\.rds$", sprintf("_lambda%g.rds", lambda), rows$file)
+  design <- rbind(design, rows)
+}
+n_full <- nrow(design)
+if (pilot) {
+  design <- design[design$shape == "Gaussian" & design$separation == 3 & design$rep == 1, ]
+}
+# steep profile (larger N) first, for load balancing
+set.seed(1)
+design <- design[order(design$profile != "steep", sample(nrow(design))), ]
+rownames(design) <- NULL
+saveRDS(design, file.path(results_dir, if (pilot) "design_pilot.rds" else "design.rds"))
+cat(nrow(design), "chains in this run,", sum(file.exists(design$file)), "already done;",
+    n_full, "chains in the full design\n")
+```
+
+```{r runs}
+run_chain <- function(i) {
+  job <- design[i, ]
+  if (file.exists(job$file)) return("skipped")
+  data <- datasets[[job$data_key]]
+  y <- scale(data$y)
+  N <- nrow(y)
+  hyperparams <- jd_hyperparameters(D = D, alpha = job$a, gamma = job$gamma, zeta = zeta,
+                                    lambda = job$lambda, repulsive_locations = job$locations == "GE")
+
+  # random allocation start on start_clusters components (every one non-empty);
+  # the same for every prior on a dataset and chain
+  M_start <- job$start_clusters
+  chain_seed <- 1000 * job$rep + job$chain
+  set.seed(chain_seed)
+  z <- sample(rep(1:M_start, length.out = N))
+  mu <- matrix(NA_real_, D, M_start)
+  Sigma <- array(NA_real_, dim = c(D, D, M_start))
+  for (m in 1:M_start) {
+    mu[, m] <- colMeans(y[z == m, , drop = FALSE])
+    Sigma[, , m] <- stats::cov(y[z == m, , drop = FALSE]) + 1e-6 * diag(D)
+  }
+  w <- rgamma(M_start, 1)
+  start <- list(z = z, w = w / sum(w), mu = mu, Sigma = Sigma)
+
+  # birth-death: partially marginal move for a > 1, conditional move otherwise
+  options <- jd_repulsive_options(weights_method = "dirichlet",
+                                  weights_n_rep = if (job$gamma > 0) weights_n_rep else 1,
+                                  M_method = if (job$a > 1) "marginal" else "empty")
+  runtime <- system.time(
+    fit <- jd_mix(y, hyperparams, start,
+                  repulsive_options = options, n_save = n_save, n_burn = n_burn,
+                  seed = chain_seed, store_params = FALSE)
+  )[["elapsed"]]
+
+  # per draw: sorted sizes, W1 to the true sorted profile (both padded with
+  # zeros to max(M_a, 4), divided by the true M), ARI
+  true_sorted <- sort(data$true_sizes, decreasing = TRUE) / N
+  pairs <- function(x) sum(x * (x - 1) / 2)
+  max_components <- max(fit$z)
+  sorted_sizes <- matrix(0L, n_save, max_components)
+  w1 <- numeric(n_save)
+  ari <- numeric(n_save)
+  for (s in 1:n_save) {
+    sizes <- sort(tabulate(fit$z[s, ], max_components), decreasing = TRUE)
+    sorted_sizes[s, ] <- sizes
+    K <- max(sum(sizes > 0), M_true)
+    estimate <- c(sizes, rep(0, K))[1:K] / N
+    truth <- c(true_sorted, rep(0, K))[1:K]
+    w1[s] <- sum(abs(estimate - truth)) / M_true
+    tab <- unclass(table(data$true_z, fit$z[s, ]))
+    expected <- pairs(rowSums(tab)) * pairs(colSums(tab)) / pairs(N)
+    ari[s] <- (pairs(tab) - expected) / ((pairs(rowSums(tab)) + pairs(colSums(tab))) / 2 - expected)
+  }
+  keep <- round(seq(1, n_save, length.out = n_keep))
+
+  result <- list(
+    job = job, N = N,
+    w1_mean = mean(w1), ari_mean = mean(ari),
+    M_draws = fit$M, M_a_draws = fit$M_a,
+    acceptance = fit$acceptance,
+    runtime = runtime,
+    sorted_sizes = sorted_sizes[keep, , drop = FALSE]
+  )
+  saveRDS(result, job$file)
+  "done"
+}
+
+status <- mclapply(seq_len(nrow(design)), function(i) {
+  tryCatch(run_chain(i), error = function(e) paste("error:", conditionMessage(e)))
+}, mc.cores = n_cores, mc.preschedule = FALSE)
+status <- unlist(status)
+table(ifelse(grepl("^error", status), "error", status))
+unique(status[grepl("^error", status)])
+```
+
+```{r summary}
+summary_table <- NULL
+for (i in which(file.exists(design$file))) {
+  result <- readRDS(design$file[i])
+  job <- design[i, ]
+  job$file <- NULL
+  summary_table <- rbind(summary_table, data.frame(
+    job, N = result$N, w1_mean = result$w1_mean, ari_mean = result$ari_mean,
+    M_mean = mean(result$M_draws), M_a_mean = mean(result$M_a_draws),
+    p_M_a_true = mean(result$M_a_draws == M_true), runtime = result$runtime))
+}
+summary_table$prior <- factor(summary_table$prior, levels = prior_levels)
+summary_table$start <- paste("start on", summary_table$start_clusters)
+saveRDS(summary_table, file.path(results_dir, if (pilot) "summary_pilot.rds" else "summary.rds"))
+cat(nrow(summary_table), "out of", nrow(design), "chains finished;",
+    round(sum(summary_table$runtime) / 3600, 1), "core hours\n")
+```
+
+# Run time
+
+```{r runtime}
+#| fig-height: 5
+#| fig-width: 12
+ggplot(summary_table, aes(x = prior, y = runtime / 60, colour = locations, shape = start)) +
+  geom_point(size = 2.2) +
+  facet_wrap(~ profile) +
+  labs(x = NULL, y = "run time per chain (minutes)", colour = "locations", shape = NULL) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+```{r projection}
+if (pilot) {
+  # each pilot chain stands for its shape x separation x replicate copies
+  copies <- length(shapes) * length(separation_grid) * n_reps
+  core_hours <- copies * sum(summary_table$runtime) / 3600
+  cat("Full design:", n_full, "chains, about", round(core_hours), "core hours, about",
+      round(core_hours / n_cores, 1), "hours on", n_cores, "cores (pilot at 3 sd only)\n")
+}
+```
+
+# Do the two starts agree?
+
+Posterior mean of $M_a$ per chain; red: true number of clusters.
+
+```{r starts}
+#| fig-height: 5
+#| fig-width: 12
+ggplot(summary_table, aes(x = prior, y = M_a_mean, colour = locations, shape = start)) +
+  geom_hline(yintercept = M_true, colour = "red", linetype = "dashed", linewidth = 0.3) +
+  geom_point(size = 2.2) +
+  facet_wrap(~ profile) +
+  labs(x = NULL, y = expression("posterior mean of " * M[a]), colour = "locations", shape = NULL) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```

@@ -1,0 +1,635 @@
+---
+title: "Supplementary Material: adjusted Rand index, agreement of the starts and trace plots"
+format:
+  html:
+    embed-resources: true
+    toc: true
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+Reads the chains of Sections 6.3 (fixed $M$), 6.4 (variable $M$) and 6.5
+(E. coli) and writes the Supplementary Material figures into
+`overleaf/paper/figures/suppmat/` (nothing is committed):
+
+- `figS_ari_fixedM.pdf`, `figS_ari_varM.pdf`: ARI against the reference Dirichlet
+- `figS_chain_agreement.pdf`: $\widehat W_1$ of the two starts against each other, 6.3 and 6.4
+- `figS_start_agreement_fixedM.pdf`, `figS_start_agreement_varM.pdf`: per design cell, the number of
+  datasets on which the two starts disagree on which prior recovers the size profile better
+- `figS_traces_fixedM.pdf`, `figS_traces_varM.pdf`, `figS_traces_ecoli.pdf`: traces of $W_1$ (and $M_a$)
+  for one representative dataset per section
+
+Each prior is compared with its reference Dirichlet on the same dataset
+(Dir(1) in 6.3 and 6.5, Dir($a$) in 6.4). Chain $k$ of every prior on a dataset
+uses the same start and seed, so the two starts give two matched comparisons.
+The starts agree if both comparisons favour the same prior.
+
+```{r setup}
+library(ggplot2)
+library(patchwork)
+library(dplyr)
+library(parallel)
+
+pkg_root <- rprojroot::find_package_root_file()
+fixedM_dir <- file.path(pkg_root, "analysis", "simstudy", "results", "fixedM")
+varM_dir <- file.path(pkg_root, "analysis", "simstudy", "results", "varM")
+ecoli_dir <- file.path(pkg_root, "analysis", "application", "results", "ecoli_site_signal")
+figures_dir <- file.path(pkg_root, "overleaf", "paper", "figures", "suppmat")
+dir.create(figures_dir, recursive = TRUE, showWarnings = FALSE)
+
+n_cores <- detectCores() - 2
+include_asymmetric <- FALSE      # 6.3: the asymmetric Dirichlet in the agreement figures (its chains differ by design)
+ecoli_counts <- c(143, 77, 52, 39, 25)
+varM_box_a <- c(0.5, 1, 3)       # concentrations of the 6.4 W1 boxplot
+
+# datasets and priors of the trace plots: Gaussian clusters, steep profile, 3 sd; the dataset whose
+# relative W1 reduction is closest to the median of the 10 datasets of the cell
+trace_shape <- "Gaussian"
+trace_profile <- "steep"
+trace_separation <- 3
+fixedM_trace_priors <- c("Dir(1)", "JDir(true mode, 2)")
+varM_trace_priors <- c("Dir(1)", "JDir(1, 1, 0)")
+ecoli_trace_priors <- c("Dir(1)", "JDir(7, 3, 2)")
+ecoli_trace_zeta <- 0.1
+fixedM_n_save <- 3000            # retained iterations per chain in 6.3 (for the iteration axis)
+
+# 6.3 priors in the paper (run names) and their labels per profile
+fixedM_priors <- c("Dir(0.1)", "Dir(1)", "Dir(true mode, matched)", "JDir(3, 1, 2)", "JDir(9, 1, 8)",
+                   "JDir(true mode, 2)")
+fixedM_labels <- list(
+  steep = c("Dir(0.1)" = "Dir(0.1)",
+            "Dir(1)" = "Dir(1)",
+            "Dir(true mode, matched)" = "Dir(51.4, 22, 9.4, 5.2) (true mode)",
+            "JDir(3, 1, 2)" = "JDir(3, 1, 2)",
+            "JDir(9, 1, 8)" = "JDir(9, 1, 8)",
+            "JDir(true mode, 2)" = "JDir(2.5, 2) (r = 0.75, near mode)"),
+  shallow = c("Dir(0.1)" = "Dir(0.1)",
+           "Dir(1)" = "Dir(1)",
+           "Dir(true mode, matched)" = "Dir(104, 69.4, 39.8, 19.2) (true mode)",
+           "JDir(3, 1, 2)" = "JDir(3, 1, 2)",
+           "JDir(9, 1, 8)" = "JDir(9, 1, 8)",
+           "JDir(true mode, 2)" = "JDir(14.5, 2) (r = 6.75, near mode)"))
+fixedM_colours <- c("Dir(0.1)" = "#dfc27d", "Dir(true mode, matched)" = "#8c510a", "JDir(3, 1, 2)" = "#9ecae1",
+                    "JDir(9, 1, 8)" = "#4292c6", "JDir(true mode, 2)" = "#08306b")
+family_colours <- c("Dirichlet" = "grey60", "asymmetric Dirichlet" = "#8c510a", "Jacobi-Dirichlet" = "#4292c6")
+start_colours <- c("start 1" = "black", "start 2" = "#e6550d")
+
+theme_set(theme_minimal(base_size = 10))
+```
+
+```{r functions}
+# W1 per draw from the sorted cluster sizes: estimated and true sorted proportions
+# padded with zeros to max(M_a, number of true clusters), divided by the number of true clusters
+w1_per_draw <- function(sorted_sizes, true_sizes) {
+  N <- sum(true_sizes)
+  M_true <- length(true_sizes)
+  true_sorted <- sort(true_sizes, decreasing = TRUE) / N
+  w1 <- numeric(nrow(sorted_sizes))
+  for (s in 1:nrow(sorted_sizes)) {
+    sizes <- sorted_sizes[s, ]
+    K <- max(sum(sizes > 0), M_true)
+    estimate <- c(sizes, rep(0, K))[1:K] / N
+    truth <- c(true_sorted, rep(0, K))[1:K]
+    w1[s] <- sum(abs(estimate - truth)) / M_true
+  }
+  w1
+}
+
+# W1 and M_a at the stored draws of one chain, with the retained iteration of each draw
+read_trace <- function(file, true_sizes, n_save) {
+  result <- readRDS(file)
+  n_keep <- nrow(result$sorted_sizes)
+  keep <- round(seq(1, n_save, length.out = n_keep))       # as in the runs
+  M_a <- if (is.null(result$M_a_draws)) rep(NA, n_keep) else result$M_a_draws[keep]
+  data.frame(iteration = keep, W1 = w1_per_draw(result$sorted_sizes, true_sizes), M_a = M_a)
+}
+
+family_of <- function(prior, gamma) {
+  if (gamma > 0) return("Jacobi-Dirichlet")
+  if (prior == "Dir(true mode, matched)") return("asymmetric Dirichlet")
+  "Dirichlet"
+}
+```
+
+```{r read}
+# posterior means per chain: W1, ARI and M_a
+read_means <- function(files) {
+  means <- mclapply(files, function(file) {
+    result <- tryCatch(readRDS(file), error = function(e) NULL)
+    if (is.null(result)) return(c(NA, NA, NA))
+    c(result$w1_mean, if (is.null(result$ari_mean)) NA else result$ari_mean,
+      if (is.null(result$M_a_draws)) NA else mean(result$M_a_draws))
+  }, mc.cores = n_cores)
+  do.call(rbind, means)
+}
+
+# 6.3: GE locations, the priors in the paper
+fixedM_design <- readRDS(file.path(fixedM_dir, "design.rds"))
+datasets <- readRDS(file.path(fixedM_dir, "datasets.rds"))
+fixedM_design <- fixedM_design[fixedM_design$locations == "GE" & fixedM_design$prior %in% fixedM_priors &
+                                 file.exists(fixedM_design$file), ]
+means <- read_means(fixedM_design$file)
+fixedM_design$w1_mean <- means[, 1]
+fixedM_design$ari_mean <- means[, 2]
+fixedM_design <- fixedM_design[!is.na(fixedM_design$w1_mean), ]
+fixedM_design$profile[fixedM_design$profile == "flat"] <- "shallow"   # the runs call it "flat", the paper "shallow"
+
+# 6.4: GE locations, the W1 boxplot grid (a in varM_box_a, lambda = 3)
+varM_design <- readRDS(file.path(varM_dir, "design.rds"))
+varM_design <- varM_design[varM_design$locations == "GE" & varM_design$a %in% varM_box_a &
+                             varM_design$lambda == 3 & file.exists(varM_design$file), ]
+means <- read_means(varM_design$file)
+varM_design$w1_mean <- means[, 1]
+varM_design$ari_mean <- means[, 2]
+varM_design <- varM_design[!is.na(varM_design$w1_mean), ]
+varM_design$profile[varM_design$profile == "flat"] <- "shallow"
+
+# 6.5: all priors with variable M, without the cross-check chains of the weights step
+ecoli_design <- readRDS(file.path(ecoli_dir, "design.rds"))
+ecoli_design <- ecoli_design[!ecoli_design$check & !ecoli_design$fixed_M & file.exists(ecoli_design$file), ]
+means <- read_means(ecoli_design$file)
+ecoli_design$w1_mean <- means[, 1]
+ecoli_design$M_a_mean <- means[, 3]
+ecoli_design <- ecoli_design[!is.na(ecoli_design$w1_mean), ]
+
+cat(nrow(fixedM_design), "chains of 6.3,", nrow(varM_design), "of 6.4 and", nrow(ecoli_design), "of 6.5 read\n")
+```
+
+# Adjusted Rand index, fixed $M$
+
+Per dataset: posterior mean ARI between the allocations and the true labels,
+averaged over the two chains, minus that of Dir(1). GE locations. Above 0: the
+partition agrees better with the truth than under Dir(1).
+
+```{r fig-ari-fixedM}
+#| fig-width: 12
+#| fig-height: 7.5
+ari_fixedM <- fixedM_design |>
+  group_by(shape, profile, separation, rep, prior) |>
+  summarise(n_chains = n(), ari = mean(ari_mean), .groups = "drop") |>
+  filter(n_chains == 2)
+ari_fixedM <- as.data.frame(ari_fixedM)
+reference <- ari_fixedM[ari_fixedM$prior == "Dir(1)", c("shape", "profile", "separation", "rep", "ari")]
+names(reference)[5] <- "ari_dir1"
+ari_fixedM <- merge(ari_fixedM[ari_fixedM$prior != "Dir(1)", ], reference,
+                    by = c("shape", "profile", "separation", "rep"))
+ari_fixedM$difference <- ari_fixedM$ari - ari_fixedM$ari_dir1
+ari_fixedM$shape <- factor(ari_fixedM$shape, levels = c("Gaussian", "skewed"))
+ari_limits <- range(ari_fixedM$difference)
+
+ari_plots <- list()
+for (profile in c("steep", "shallow")) {
+  df <- ari_fixedM[ari_fixedM$profile == profile, ]
+  labels <- fixedM_labels[[profile]][names(fixedM_colours)]
+  df$label <- factor(labels[df$prior], levels = labels)
+  ari_plots[[profile]] <- ggplot(df, aes(factor(separation), difference, fill = label)) +
+    geom_hline(yintercept = 0, colour = "grey40") +
+    geom_boxplot(outlier.size = 0.5, linewidth = 0.25, position = position_dodge(0.85), width = 0.8) +
+    scale_fill_manual(values = setNames(fixedM_colours, labels)) +
+    coord_cartesian(ylim = ari_limits) +
+    facet_grid(shape ~ .) +
+    guides(fill = guide_legend(ncol = 2)) +
+    labs(title = paste(profile, "profile"), x = "separation (sd)",
+         y = "posterior mean ARI minus that of Dir(1)", fill = NULL) +
+    theme(legend.position = "bottom")
+}
+p <- ari_plots[["steep"]] | ari_plots[["shallow"]]
+ggsave(file.path(figures_dir, "figS_ari_fixedM.pdf"), p, width = 12, height = 7.5, device = cairo_pdf)
+p
+```
+
+# Adjusted Rand index, variable $M$
+
+Per dataset: posterior mean ARI of JDir($a$, $\gamma$), averaged over the two
+chains, minus that of Dir($a$). GE locations, $M - 1 \sim \text{Poisson}(3)$.
+
+```{r fig-ari-varM}
+#| fig-width: 12
+#| fig-height: 9
+ari_varM <- varM_design |>
+  group_by(shape, profile, separation, rep, prior, a, gamma) |>
+  summarise(n_chains = n(), ari = mean(ari_mean), .groups = "drop") |>
+  filter(n_chains == 2)
+ari_varM <- as.data.frame(ari_varM)
+reference <- ari_varM[ari_varM$gamma == 0, c("shape", "profile", "separation", "rep", "a", "ari")]
+names(reference)[6] <- "ari_dir"
+ari_varM <- merge(ari_varM[ari_varM$gamma > 0, ], reference, by = c("shape", "profile", "separation", "rep", "a"))
+ari_varM$difference <- ari_varM$ari - ari_varM$ari_dir
+ari_varM$shape <- factor(ari_varM$shape, levels = c("Gaussian", "skewed"))
+ari_varM$profile <- factor(ari_varM$profile, levels = c("steep", "shallow"))
+ari_varM$a_label <- factor(paste("a =", ari_varM$a), levels = paste("a =", varM_box_a))
+ari_varM$label <- factor(paste0("JDir(a, ", ari_varM$gamma, ")"), levels = c("JDir(a, 0.5)", "JDir(a, 1)"))
+p <- ggplot(ari_varM, aes(factor(separation), difference, fill = label)) +
+  geom_hline(yintercept = 0, colour = "grey40") +
+  geom_boxplot(outlier.size = 0.4, linewidth = 0.25, position = position_dodge(0.85), width = 0.8) +
+  scale_fill_manual(values = c("JDir(a, 0.5)" = "#9ecae1", "JDir(a, 1)" = "#4292c6")) +
+  facet_grid(shape + profile ~ a_label) +
+  labs(x = "separation (sd)", y = "posterior mean ARI minus that of Dir(a)", fill = NULL) +
+  theme(legend.position = "bottom")
+ggsave(file.path(figures_dir, "figS_ari_varM.pdf"), p, width = 12, height = 9, device = cairo_pdf)
+p
+```
+
+# Agreement of the two starts
+
+## $\widehat W_1$ of the two starts
+
+One point per prior and dataset; dashed: equality. 6.3: two random
+allocations; 6.4: random allocations on one and on ten clusters.
+
+```{r fig-chain-agreement}
+#| fig-width: 10
+#| fig-height: 5
+fixedM_keep <- include_asymmetric | fixedM_design$prior != "Dir(true mode, matched)"
+fixedM_keys <- c("shape", "profile", "separation", "rep", "prior")
+varM_keys <- c("shape", "profile", "separation", "rep", "prior")
+
+chain_1 <- fixedM_design[fixedM_keep & fixedM_design$chain == 1, c(fixedM_keys, "gamma", "w1_mean")]
+chain_2 <- fixedM_design[fixedM_keep & fixedM_design$chain == 2, c(fixedM_keys, "w1_mean")]
+pairs_fixedM <- merge(chain_1, chain_2, by = fixedM_keys, suffixes = c("_1", "_2"))
+chain_1 <- varM_design[varM_design$chain == 1, c(varM_keys, "gamma", "w1_mean")]
+chain_2 <- varM_design[varM_design$chain == 2, c(varM_keys, "w1_mean")]
+pairs_varM <- merge(chain_1, chain_2, by = varM_keys, suffixes = c("_1", "_2"))
+starts_df <- rbind(data.frame(study = "fixed M", pairs_fixedM[, c("prior", "gamma", "w1_mean_1", "w1_mean_2")]),
+                   data.frame(study = "variable M", pairs_varM[, c("prior", "gamma", "w1_mean_1", "w1_mean_2")]))
+starts_df$family <- NA
+for (i in seq_len(nrow(starts_df))) {
+  starts_df$family[i] <- family_of(starts_df$prior[i], starts_df$gamma[i])
+}
+starts_df$family <- factor(starts_df$family, levels = names(family_colours))
+p <- ggplot(starts_df, aes(w1_mean_1, w1_mean_2, colour = family)) +
+  geom_abline(slope = 1, intercept = 0, colour = "grey40", linetype = "dashed") +
+  geom_point(size = 0.6, alpha = 0.6) +
+  scale_colour_manual(values = family_colours, drop = TRUE) +
+  scale_x_log10() +
+  scale_y_log10() +
+  coord_equal() +
+  facet_wrap(~ study, nrow = 1) +
+  labs(x = expression(hat(W)[1] ~ "of start 1"), y = expression(hat(W)[1] ~ "of start 2"), colour = NULL) +
+  theme(legend.position = "bottom")
+ggsave(file.path(figures_dir, "figS_chain_agreement.pdf"), p, width = 10, height = 5, device = cairo_pdf)
+p
+```
+
+## Do the two starts favour the same prior? Fixed $M$
+
+Per dataset and prior: chain $k$ of the prior against chain $k$ of Dir(1), for
+$k = 1, 2$. Each tile: number of the 10 datasets of the cell on which the two
+starts disagree on which of the two priors has the lower $W_1$.
+
+```{r fig-start-agreement-fixedM}
+#| fig-width: 12
+#| fig-height: 5
+chains <- fixedM_design[fixedM_keep, c("shape", "profile", "separation", "rep", "prior", "chain", "w1_mean")]
+reference <- chains[chains$prior == "Dir(1)", c("shape", "profile", "separation", "rep", "chain", "w1_mean")]
+names(reference)[6] <- "w1_ref"
+matched <- merge(chains[chains$prior != "Dir(1)", ], reference, by = c("shape", "profile", "separation", "rep", "chain"))
+matched$prior_better <- matched$w1_mean < matched$w1_ref
+agreement_fixedM <- matched |>
+  group_by(shape, profile, separation, rep, prior) |>
+  summarise(pairs = n(), starts_agree = length(unique(prior_better)) == 1, .groups = "drop") |>
+  filter(pairs == 2)
+cells <- agreement_fixedM |>
+  group_by(shape, profile, separation, prior) |>
+  summarise(datasets = n(), disagree = sum(!starts_agree), .groups = "drop")
+cells$shape <- factor(cells$shape, levels = c("Gaussian", "skewed"))
+
+tile_plots <- list()
+for (profile in c("steep", "shallow")) {
+  df <- cells[cells$profile == profile, ]
+  labels <- fixedM_labels[[profile]]
+  df$label <- factor(labels[df$prior], levels = rev(labels[fixedM_priors[fixedM_priors %in% df$prior]]))
+  tile_plots[[profile]] <- ggplot(df, aes(factor(separation), label, fill = disagree)) +
+    geom_tile(colour = "white") +
+    geom_text(aes(label = disagree), size = 3) +
+    scale_fill_gradient(low = "white", high = "#d6604d", limits = c(0, 10)) +
+    facet_grid(shape ~ .) +
+    labs(title = paste(profile, "profile"), x = "separation (sd)", y = NULL,
+         fill = "datasets on which\nthe starts disagree")
+}
+p <- (tile_plots[["steep"]] | tile_plots[["shallow"]]) + plot_layout(guides = "collect")
+ggsave(file.path(figures_dir, "figS_start_agreement_fixedM.pdf"), p, width = 12, height = 5, device = cairo_pdf)
+p
+```
+
+## Do the two starts favour the same prior? Variable $M$
+
+As above, chain $k$ of JDir($a$, $\gamma$) against chain $k$ of Dir($a$), GE
+locations, $\lambda = 3$.
+
+```{r fig-start-agreement-varM}
+#| fig-width: 12
+#| fig-height: 7
+chains <- varM_design[, c("shape", "profile", "separation", "rep", "prior", "a", "gamma", "chain", "w1_mean")]
+reference <- chains[chains$gamma == 0, c("shape", "profile", "separation", "rep", "a", "chain", "w1_mean")]
+names(reference)[7] <- "w1_ref"
+matched <- merge(chains[chains$gamma > 0, ], reference, by = c("shape", "profile", "separation", "rep", "a", "chain"))
+matched$prior_better <- matched$w1_mean < matched$w1_ref
+agreement_varM <- matched |>
+  group_by(shape, profile, separation, rep, prior, a, gamma) |>
+  summarise(pairs = n(), starts_agree = length(unique(prior_better)) == 1, .groups = "drop") |>
+  filter(pairs == 2)
+cells <- agreement_varM |>
+  group_by(shape, profile, separation, prior, a, gamma) |>
+  summarise(datasets = n(), disagree = sum(!starts_agree), .groups = "drop")
+cells$prior <- factor(cells$prior, levels = rev(unique(cells$prior[order(cells$a, cells$gamma)])))
+cells$shape <- factor(cells$shape, levels = c("Gaussian", "skewed"))
+cells$profile <- factor(cells$profile, levels = c("steep", "shallow"))
+p <- ggplot(cells, aes(factor(separation), prior, fill = disagree)) +
+  geom_tile(colour = "white") +
+  geom_text(aes(label = disagree), size = 3) +
+  scale_fill_gradient(low = "white", high = "#d6604d", limits = c(0, 10)) +
+  facet_grid(shape ~ profile) +
+  labs(x = "separation (sd)", y = NULL, fill = "datasets on which\nthe starts disagree")
+ggsave(file.path(figures_dir, "figS_start_agreement_varM.pdf"), p, width = 12, height = 7, device = cairo_pdf)
+p
+```
+
+## E. coli
+
+Per prior and $\zeta$: number of the ten matched chain pairs in which the
+Jacobi–Dirichlet prior has a lower $W_1$ than Dir(1), the reference of every
+prior in Section 6.5.
+
+```{r ecoli-agreement}
+chains <- ecoli_design[, c("prior", "gamma", "zeta", "chain", "w1_mean")]
+reference <- chains[chains$prior == "Dir(1)", c("zeta", "chain", "w1_mean")]
+names(reference)[3] <- "w1_ref"
+matched <- merge(chains[chains$gamma > 0, ], reference, by = c("zeta", "chain"))
+matched |>
+  group_by(prior, zeta) |>
+  summarise(chain_pairs = n(), prior_better = sum(w1_mean < w1_ref), .groups = "drop") |>
+  arrange(zeta, prior) |>
+  knitr::kable()
+```
+
+## E. coli: posterior means per chain
+
+Structured as the $W_1$ boxplot of Section 6.5: the Dirichlet priors, then the
+elicited Jacobi–Dirichlet priors with $r = 2$ and $r = 8$ by $\gamma$. One point
+per chain; colour: $\zeta$, shape: start. Top: posterior mean of $W_1$, bottom:
+posterior mean of $M_a$; red dashed: number of groups.
+
+```{r fig-chain-means-ecoli}
+#| fig-width: 12
+#| fig-height: 7
+chain_means <- ecoli_design[, c("prior", "a", "gamma", "zeta", "chain", "start_clusters", "w1_mean", "M_a_mean")]
+chain_means$r <- ifelse(chain_means$gamma > 0, round((chain_means$a - 1) / chain_means$gamma, 2), NA)
+chain_means <- chain_means[chain_means$gamma == 0 | chain_means$r %in% c(2, 8), ]   # no true-profile priors
+chain_means$family <- ifelse(chain_means$gamma == 0, "Dirichlet", paste("r =", chain_means$r))
+chain_means$family <- factor(chain_means$family, levels = c("Dirichlet", "r = 2", "r = 8"))
+dirichlet_levels <- unique(chain_means$prior[chain_means$gamma == 0][order(chain_means$a[chain_means$gamma == 0])])
+chain_means$x <- ifelse(chain_means$gamma == 0, chain_means$prior, paste("gamma =", chain_means$gamma))
+chain_means$x <- factor(chain_means$x, levels = c(dirichlet_levels, paste("gamma =", c(1, 2, 3, 5, 10))))
+chain_means$zeta_label <- factor(paste("zeta =", chain_means$zeta), levels = paste("zeta =", c(0.1, 0.5, 1)))
+chain_means$start <- ifelse(chain_means$start_clusters == 1, "start on 1 cluster", "start on 10 clusters")
+
+long <- rbind(data.frame(chain_means[, c("family", "x", "zeta_label", "start")], quantity = "W1",
+                         value = chain_means$w1_mean),
+              data.frame(chain_means[, c("family", "x", "zeta_label", "start")], quantity = "M_a",
+                         value = chain_means$M_a_mean))
+long$quantity <- factor(long$quantity, levels = c("W1", "M_a"),
+                        labels = c("posterior~mean~of~W[1]", "posterior~mean~of~M[a]"))
+groups_df <- data.frame(quantity = factor("posterior~mean~of~M[a]", levels = levels(long$quantity)), value = 5)
+p <- ggplot(long, aes(x, value, colour = zeta_label, shape = start, group = zeta_label)) +
+  geom_hline(data = groups_df, aes(yintercept = value), colour = "red", linetype = "dashed", linewidth = 0.3) +
+  geom_point(position = position_jitterdodge(jitter.width = 0.15, dodge.width = 0.75), size = 1.2) +
+  scale_colour_manual(values = c("zeta = 0.1" = "#c6dbef", "zeta = 0.5" = "#6baed6", "zeta = 1" = "#08519c")) +
+  scale_shape_manual(values = c("start on 1 cluster" = 16, "start on 10 clusters" = 4)) +
+  facet_grid(quantity ~ family, scales = "free", space = "free_x", switch = "y",
+             labeller = labeller(quantity = label_parsed)) +
+  labs(x = NULL, y = NULL, colour = NULL, shape = NULL) +
+  theme(legend.position = "bottom", axis.text.x = element_text(angle = 30, hjust = 1),
+        strip.placement = "outside", strip.text.y.left = element_text(angle = 90, size = 10),
+        panel.border = element_rect(colour = "grey75", fill = NA),
+        panel.spacing.y = unit(1.5, "lines"))
+ggsave(file.path(figures_dir, "figS_chain_means_ecoli.pdf"), p, width = 12, height = 7, device = cairo_pdf)
+p
+```
+
+# Trace plots
+
+## Fixed $M$
+
+`r trace_shape` clusters, `r trace_profile` profile, `r trace_separation` sd;
+the dataset whose relative $W_1$ reduction of the near-mode JDir against Dir(1)
+is closest to the median of the 10 datasets of the cell.
+
+```{r fig-traces-fixedM}
+#| fig-width: 10
+#| fig-height: 3.5
+cell <- fixedM_design[fixedM_design$shape == trace_shape & fixedM_design$profile == trace_profile &
+                        fixedM_design$separation == trace_separation, ]
+per_dataset <- cell |> group_by(rep, prior) |> summarise(w1 = mean(w1_mean), .groups = "drop")
+reduction <- merge(per_dataset[per_dataset$prior == fixedM_trace_priors[2], ],
+                   per_dataset[per_dataset$prior == fixedM_trace_priors[1], ], by = "rep", suffixes = c("", "_ref"))
+reduction$relative <- (reduction$w1_ref - reduction$w1) / reduction$w1_ref
+fixedM_trace_rep <- reduction$rep[which.min(abs(reduction$relative - median(reduction$relative)))]
+cat("dataset", fixedM_trace_rep, "\n")
+
+trace_rows <- list()
+for (prior in fixedM_trace_priors) {
+  jobs <- cell[cell$rep == fixedM_trace_rep & cell$prior == prior, ]
+  for (i in seq_len(nrow(jobs))) {
+    trace <- read_trace(jobs$file[i], datasets[[jobs$data_key[i]]]$true_sizes, fixedM_n_save)
+    trace_rows[[length(trace_rows) + 1]] <- data.frame(prior = fixedM_labels[[trace_profile]][[prior]],
+                                                       start = paste("start", jobs$chain[i]), trace)
+  }
+}
+trace_df <- do.call(rbind, trace_rows)
+trace_df$prior <- factor(trace_df$prior, levels = fixedM_labels[[trace_profile]][fixedM_trace_priors])
+p <- ggplot(trace_df, aes(iteration, W1, colour = start)) +
+  geom_line(linewidth = 0.2, alpha = 0.8) +
+  scale_colour_manual(values = start_colours) +
+  facet_wrap(~ prior, nrow = 1) +
+  labs(x = "iteration after burn-in", y = expression(W[1]), colour = NULL) +
+  theme(legend.position = "bottom")
+ggsave(file.path(figures_dir, "figS_traces_fixedM.pdf"), p, width = 10, height = 3.5, device = cairo_pdf)
+p
+```
+
+## Variable $M$
+
+Same cell, GE locations, $\lambda = 3$; the dataset whose relative $W_1$
+reduction of `r varM_trace_priors[2]` against `r varM_trace_priors[1]` is
+closest to the median of the cell. Top: $W_1$, bottom: $M_a$.
+
+```{r fig-traces-varM}
+#| fig-width: 10
+#| fig-height: 5.5
+cell <- varM_design[varM_design$shape == trace_shape & varM_design$profile == trace_profile &
+                      varM_design$separation == trace_separation, ]
+per_dataset <- cell |> group_by(rep, prior) |> summarise(w1 = mean(w1_mean), .groups = "drop")
+reduction <- merge(per_dataset[per_dataset$prior == varM_trace_priors[2], ],
+                   per_dataset[per_dataset$prior == varM_trace_priors[1], ], by = "rep", suffixes = c("", "_ref"))
+reduction$relative <- (reduction$w1_ref - reduction$w1) / reduction$w1_ref
+varM_trace_rep <- reduction$rep[which.min(abs(reduction$relative - median(reduction$relative)))]
+cat("dataset", varM_trace_rep, "\n")
+
+trace_rows <- list()
+for (prior in varM_trace_priors) {
+  jobs <- cell[cell$rep == varM_trace_rep & cell$prior == prior, ]
+  for (i in seq_len(nrow(jobs))) {
+    n_save <- length(readRDS(jobs$file[i])$M_a_draws)
+    trace <- read_trace(jobs$file[i], datasets[[jobs$data_key[i]]]$true_sizes, n_save)
+    trace_rows[[length(trace_rows) + 1]] <- data.frame(
+      prior = prior, start = paste("start on", jobs$start_clusters[i], if (jobs$start_clusters[i] == 1) "cluster" else "clusters"),
+      trace)
+  }
+}
+trace_df <- do.call(rbind, trace_rows)
+trace_df$prior <- factor(trace_df$prior, levels = varM_trace_priors)
+start_levels <- c("start on 1 cluster", "start on 10 clusters")
+p_w1 <- ggplot(trace_df, aes(iteration, W1, colour = start)) +
+  geom_line(linewidth = 0.2, alpha = 0.8) +
+  scale_colour_manual(values = setNames(unname(start_colours), start_levels)) +
+  facet_wrap(~ prior, nrow = 1) +
+  labs(x = NULL, y = expression(W[1]), colour = NULL)
+p_Ma <- ggplot(trace_df, aes(iteration, M_a, colour = start)) +
+  geom_step(linewidth = 0.2, alpha = 0.8) +
+  scale_colour_manual(values = setNames(unname(start_colours), start_levels)) +
+  facet_wrap(~ prior, nrow = 1) +
+  labs(x = "iteration after burn-in", y = expression(M[a]), colour = NULL)
+p <- (p_w1 / p_Ma) + plot_layout(guides = "collect") & theme(legend.position = "bottom")
+ggsave(file.path(figures_dir, "figS_traces_varM.pdf"), p, width = 10, height = 5.5, device = cairo_pdf)
+p
+```
+
+## E. coli
+
+$\zeta =$ `r ecoli_trace_zeta`, all ten chains, coloured by start. Top: $W_1$
+against the five groups, bottom: $M_a$.
+
+```{r fig-traces-ecoli}
+#| fig-width: 10
+#| fig-height: 5.5
+trace_rows <- list()
+for (prior in ecoli_trace_priors) {
+  jobs <- ecoli_design[ecoli_design$prior == prior & ecoli_design$zeta == ecoli_trace_zeta, ]
+  for (i in seq_len(nrow(jobs))) {
+    trace <- read_trace(jobs$file[i], ecoli_counts, jobs$n_save[i])
+    trace_rows[[length(trace_rows) + 1]] <- data.frame(
+      prior = prior, chain = jobs$chain[i],
+      start = paste("start on", jobs$start_clusters[i], if (jobs$start_clusters[i] == 1) "cluster" else "clusters"),
+      trace)
+  }
+}
+trace_df <- do.call(rbind, trace_rows)
+trace_df$prior <- factor(trace_df$prior, levels = ecoli_trace_priors)
+start_levels <- c("start on 1 cluster", "start on 10 clusters")
+p_w1 <- ggplot(trace_df, aes(iteration, W1, colour = start, group = chain)) +
+  geom_line(linewidth = 0.15, alpha = 0.6) +
+  scale_colour_manual(values = setNames(unname(start_colours), start_levels)) +
+  facet_wrap(~ prior, nrow = 1, scales = "free_x") +
+  labs(x = NULL, y = expression(W[1]), colour = NULL)
+p_Ma <- ggplot(trace_df, aes(iteration, M_a, colour = start, group = chain)) +
+  geom_step(linewidth = 0.15, alpha = 0.6) +
+  scale_colour_manual(values = setNames(unname(start_colours), start_levels)) +
+  facet_wrap(~ prior, nrow = 1, scales = "free_x") +
+  labs(x = "iteration after burn-in", y = expression(M[a]), colour = NULL)
+p <- (p_w1 / p_Ma) + plot_layout(guides = "collect") & theme(legend.position = "bottom")
+ggsave(file.path(figures_dir, "figS_traces_ecoli.pdf"), p, width = 10, height = 5.5, device = cairo_pdf)
+p
+```
+
+# Check: second half of the stored draws
+
+Report only. If a chain is still moving away from its start after the
+burn-in, its first retained draws distort $\widehat W_1$. For every chain,
+$\widehat W_1$ is recomputed from all stored draws and from their second half
+only, and each comparison with the reference Dirichlet is redone with both.
+Points far from the diagonal are comparisons that depend on the early draws.
+Relative reductions are cut at $-100\%$ as in the paper.
+
+```{r second-half-read}
+# per chain: mean W1 over all stored draws and over their second half
+read_halves <- function(design, true_sizes_of) {
+  halves <- mclapply(seq_len(nrow(design)), function(i) {
+    result <- tryCatch(readRDS(design$file[i]), error = function(e) NULL)
+    if (is.null(result)) return(c(NA, NA))
+    w1 <- w1_per_draw(result$sorted_sizes, true_sizes_of(i))
+    second_half <- (floor(length(w1) / 2) + 1):length(w1)
+    c(mean(w1), mean(w1[second_half]))
+  }, mc.cores = n_cores)
+  halves <- do.call(rbind, halves)
+  design$w1_all <- halves[, 1]
+  design$w1_half <- halves[, 2]
+  design
+}
+halves_fixedM <- read_halves(fixedM_design, function(i) datasets[[fixedM_design$data_key[i]]]$true_sizes)
+halves_varM <- read_halves(varM_design, function(i) datasets[[varM_design$data_key[i]]]$true_sizes)
+halves_ecoli <- read_halves(ecoli_design, function(i) ecoli_counts)
+```
+
+```{r second-half-compare}
+#| fig-width: 12
+#| fig-height: 4.5
+# 6.3: per dataset (mean over the two chains), against Dir(1)
+per_dataset <- halves_fixedM |>
+  group_by(shape, profile, separation, rep, prior) |>
+  summarise(n_chains = n(), w1_all = mean(w1_all), w1_half = mean(w1_half), .groups = "drop") |>
+  filter(n_chains == 2)
+per_dataset <- as.data.frame(per_dataset)
+reference <- per_dataset[per_dataset$prior == "Dir(1)", c("shape", "profile", "separation", "rep", "w1_all", "w1_half")]
+names(reference)[5:6] <- c("w1_all_ref", "w1_half_ref")
+compare_fixedM <- merge(per_dataset[per_dataset$prior != "Dir(1)", ], reference,
+                        by = c("shape", "profile", "separation", "rep"))
+
+# 6.4: per dataset, against Dir(a)
+per_dataset <- halves_varM |>
+  group_by(shape, profile, separation, rep, prior, a, gamma) |>
+  summarise(n_chains = n(), w1_all = mean(w1_all), w1_half = mean(w1_half), .groups = "drop") |>
+  filter(n_chains == 2)
+per_dataset <- as.data.frame(per_dataset)
+reference <- per_dataset[per_dataset$gamma == 0, c("shape", "profile", "separation", "rep", "a", "w1_all", "w1_half")]
+names(reference)[6:7] <- c("w1_all_ref", "w1_half_ref")
+compare_varM <- merge(per_dataset[per_dataset$gamma > 0, ], reference,
+                      by = c("shape", "profile", "separation", "rep", "a"))
+
+# 6.5: per matched chain pair, against Dir(1)
+chains <- halves_ecoli[, c("prior", "gamma", "zeta", "chain", "w1_all", "w1_half")]
+reference <- chains[chains$prior == "Dir(1)", c("zeta", "chain", "w1_all", "w1_half")]
+names(reference)[3:4] <- c("w1_all_ref", "w1_half_ref")
+compare_ecoli <- merge(chains[chains$gamma > 0, ], reference, by = c("zeta", "chain"))
+
+compare <- rbind(
+  data.frame(study = "fixed M", prior = compare_fixedM$prior, compare_fixedM[, c("w1_all", "w1_half", "w1_all_ref", "w1_half_ref")]),
+  data.frame(study = "variable M", prior = compare_varM$prior, compare_varM[, c("w1_all", "w1_half", "w1_all_ref", "w1_half_ref")]),
+  data.frame(study = "E. coli", prior = compare_ecoli$prior, compare_ecoli[, c("w1_all", "w1_half", "w1_all_ref", "w1_half_ref")]))
+compare$study <- factor(compare$study, levels = c("fixed M", "variable M", "E. coli"))
+compare$relative_all <- 100 * (compare$w1_all_ref - compare$w1_all) / compare$w1_all_ref
+compare$relative_half <- 100 * (compare$w1_half_ref - compare$w1_half) / compare$w1_half_ref
+
+compare |>
+  group_by(study) |>
+  summarise(comparisons = n(),
+            sign_changes = sum(sign(relative_all) != sign(relative_half)),
+            median_change = median(abs(relative_half - relative_all)),
+            q90_change = quantile(abs(relative_half - relative_all), 0.9),
+            median_all = median(relative_all), median_half = median(relative_half), .groups = "drop") |>
+  knitr::kable(digits = 1, caption = "Relative W1 reduction (%) from all stored draws and from their second half; changes in percentage points")
+
+p <- ggplot(compare, aes(pmax(relative_all, -100), pmax(relative_half, -100))) +
+  geom_abline(slope = 1, intercept = 0, colour = "grey40", linetype = "dashed") +
+  geom_hline(yintercept = 0, colour = "grey80") +
+  geom_vline(xintercept = 0, colour = "grey80") +
+  geom_point(size = 0.6, alpha = 0.5, colour = "#4292c6") +
+  coord_equal(xlim = c(-100, 100), ylim = c(-100, 100)) +
+  facet_wrap(~ study, nrow = 1) +
+  labs(x = "relative W1 reduction (%), all stored draws", y = "relative W1 reduction (%), second half")
+ggsave(file.path(figures_dir, "figS_second_half.pdf"), p, width = 12, height = 4.5, device = cairo_pdf)
+p
+```
+
+```{r second-half-varM-cells}
+# 6.4 by concentration and separation: median relative reduction from all stored draws and from the second half
+compare_varM$relative_all <- 100 * (compare_varM$w1_all_ref - compare_varM$w1_all) / compare_varM$w1_all_ref
+compare_varM$relative_half <- 100 * (compare_varM$w1_half_ref - compare_varM$w1_half) / compare_varM$w1_half_ref
+compare_varM |>
+  group_by(shape, profile, a, separation) |>
+  summarise(median_all = median(relative_all), median_half = median(relative_half),
+            sign_changes = sum(sign(relative_all) != sign(relative_half)), comparisons = n(), .groups = "drop") |>
+  knitr::kable(digits = 1)
+```

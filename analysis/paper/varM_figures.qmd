@@ -1,0 +1,792 @@
+---
+title: "Section 6.4 figures: variable M"
+format:
+  html:
+    embed-resources: true
+    toc: true
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+Reads the chains of `analysis/simstudy/varM_runs.qmd` that have finished (so it
+can be rendered while the runs are going) and writes the figures (PDF) and the
+numbers quoted in the text (`\newcommand`s) into the local Overleaf folder
+(nothing is committed):
+
+- `overleaf/paper/figures/simstudy_varM/fig64_*.pdf`
+- `overleaf/paper/sections/simstudy_varM_numbers.tex`
+
+A dataset enters a comparison only if both chains of every prior involved have
+finished. Comparisons are like with like: JDir($a$, $\gamma$, $r$) against Dir($a$)
+with the same locations; JDir(true mode, 2) against Dir(1).
+
+```{r setup}
+library(ggplot2)
+library(dplyr)
+
+pkg_root <- rprojroot::find_package_root_file()
+
+runs_dir <- file.path(pkg_root, "analysis", "simstudy", "results", "varM")
+fixedM_dir <- file.path(pkg_root, "analysis", "simstudy", "results", "fixedM")
+figures_dir <- file.path(pkg_root, "overleaf", "paper", "figures", "simstudy_varM")
+numbers_file <- file.path(pkg_root, "overleaf", "paper", "sections", "simstudy_varM_numbers.tex")
+dir.create(figures_dir, recursive = TRUE, showWarnings = FALSE)
+dir.create(dirname(numbers_file), recursive = TRUE, showWarnings = FALSE)
+
+design <- readRDS(file.path(runs_dir, "design.rds"))
+design$profile[design$profile == "flat"] <- "shallow"   # the runs call it "flat", the paper "shallow"
+datasets <- readRDS(file.path(fixedM_dir, "datasets.rds"))
+
+M_true <- 4
+shapes <- c("Gaussian", "skewed")
+profiles <- c("steep", "shallow")
+separation_grid <- c(2.5, 3, 3.5, 4.5)
+a_values <- c(0.01, 0.03, 0.1, 0.5, 1, 3, 5)
+small_a_values <- c(0.01, 0.03, 0.1)   # concentrations of the M and M_a figures (one cell only)
+box_a_values <- c(0.5, 1, 3)      # concentrations in the W1 boxplots and macros (a = 5 mixes poorly)
+chosen_separation <- 3        # separation of the M_a barplots, sorted sizes and traces in the paper
+showcase_rep <- 1             # dataset of the sorted sizes and traces
+showcase_profile <- "steep"
+max_rank <- 6                 # ranks shown in the sorted-size figure
+
+a_levels <- c(paste("a =", a_values), "true mode")
+gamma_levels <- paste("gamma =", c(0, 0.5, 1, 2))
+gamma_colours <- setNames(c("grey40", "#9ecae1", "#4292c6", "#08306b"), gamma_levels)
+fit_levels <- c("gamma = 0.5, GE", "gamma = 0.5, iid", "gamma = 1, GE", "gamma = 1, iid",
+                "gamma = 2, GE", "gamma = 2, iid")
+fit_colours <- setNames(c("#9ecae1", "grey85", "#4292c6", "grey60", "#08306b", "grey30"), fit_levels)
+location_colours <- c(GE = "#4292c6", iid = "grey60")
+
+theme_set(theme_minimal(base_size = 10))
+```
+
+```{r read}
+chain_rows <- list()
+share_rows <- list()
+count_rows <- list()          # shares of M and M_a, for the small-a figure
+showcase <- list()
+for (i in seq_len(nrow(design))) {
+  job <- design[i, ]
+  if (!file.exists(job$file)) next
+  result <- tryCatch(readRDS(job$file), error = function(e) NULL)   # a file still being written
+  if (is.null(result)) next
+  M_a <- result$M_a_draws
+  keys <- data.frame(shape = job$shape, profile = job$profile, separation = job$separation,
+                     rep = job$rep, chain = job$chain, prior = job$prior, a = job$a,
+                     gamma = job$gamma, locations = job$locations,
+                     lambda = if (is.null(job$lambda)) 3 else job$lambda)
+  chain_rows[[length(chain_rows) + 1]] <- data.frame(
+    keys, w1 = result$w1_mean, ari = result$ari_mean, M_a_mean = mean(M_a), M_a_sd = sd(M_a),
+    p_M_a_true = mean(M_a == M_true), M_na_mean = mean(result$M_draws - M_a),
+    runtime = result$runtime)
+  counts <- table(M_a)
+  share_rows[[length(share_rows) + 1]] <- data.frame(
+    keys, M_a = as.integer(names(counts)), share = as.vector(counts) / length(M_a))
+  if (job$a %in% small_a_values) {
+    for (variable in c("M", "M_a")) {
+      draws <- if (variable == "M") result$M_draws else M_a
+      counts_variable <- table(draws)
+      count_rows[[length(count_rows) + 1]] <- data.frame(
+        keys, variable = variable, value = as.integer(names(counts_variable)),
+        share = as.vector(counts_variable) / length(draws))
+    }
+  }
+  if (job$rep == showcase_rep && job$separation == chosen_separation && keys$lambda == 3) {
+    showcase[[length(showcase) + 1]] <- list(job = job, M_a = M_a, N = result$N,
+                                             sorted_sizes = result$sorted_sizes)
+  }
+}
+chain_table <- do.call(rbind, chain_rows)
+share_table <- do.call(rbind, share_rows)
+count_table <- do.call(rbind, count_rows)   # all lambda (small-a figures)
+# everything else uses the default prior on M, M - 1 ~ Poisson(3)
+chain_table <- chain_table[chain_table$lambda == 3, ]
+share_table <- share_table[share_table$lambda == 3, ]
+
+add_labels <- function(df) {
+  df$a_label <- factor(ifelse(df$prior == "JDir(true mode, 2)", "true mode", paste("a =", df$a)),
+                       levels = a_levels)
+  df$gamma_label <- factor(paste("gamma =", df$gamma), levels = gamma_levels)
+  df$shape <- factor(df$shape, levels = shapes)
+  df$profile <- factor(df$profile, levels = profiles)
+  df
+}
+
+# per dataset: mean over the two chains; datasets with one chain only are left out
+per_dataset <- chain_table |>
+  group_by(shape, profile, separation, rep, prior, a, gamma, locations) |>
+  summarise(n_chains = n(), w1 = mean(w1), ari = mean(ari), M_a_mean = mean(M_a_mean), M_a_sd = mean(M_a_sd),
+            p_M_a_true = mean(p_M_a_true), M_na_mean = mean(M_na_mean), .groups = "drop") |>
+  filter(n_chains == 2)
+per_dataset <- add_labels(as.data.frame(per_dataset))
+
+# like with like: JDir(a, gamma) against Dir(a), JDir(true mode, 2) against Dir(1)
+reference <- per_dataset[per_dataset$gamma == 0,
+                         c("shape", "profile", "separation", "rep", "locations", "a", "w1",
+                           "M_a_mean", "M_a_sd", "ari")]
+names(reference)[names(reference) %in% c("a", "w1", "M_a_mean", "M_a_sd", "ari")] <-
+  c("a_ref", "w1_ref", "M_a_mean_ref", "M_a_sd_ref", "ari_ref")
+jdirs <- per_dataset[per_dataset$gamma > 0, ]
+jdirs$a_ref <- ifelse(jdirs$prior == "JDir(true mode, 2)", 1, jdirs$a)
+paired <- merge(jdirs, reference, by = c("shape", "profile", "separation", "rep", "locations", "a_ref"))
+paired$reduction <- paired$w1_ref - paired$w1        # above 0: JDir better
+paired$fit <- factor(paste0("gamma = ", paired$gamma, ", ", paired$locations), levels = fit_levels)
+# W1 comparisons: grid a in box_a_values, plus the true-mode JDir
+paired <- paired[paired$prior == "JDir(true mode, 2)" | paired$a %in% box_a_values, ]
+paired$a_label <- droplevels(paired$a_label)
+
+cat(nrow(chain_table), "out of", nrow(design), "chains finished\n")
+knitr::kable(as.data.frame(table(profile = chain_table$profile, shape = chain_table$shape)),
+             caption = "Finished chains per cell (of 2080)")
+```
+
+# Fig. 1: reduction of $W_1$, like with like
+
+Per dataset: $W_1$ of Dir($a$) minus $W_1$ of JDir($a$, $\gamma$), both fitted with the
+same location prior, each averaged over the two chains; last column: JDir(true
+mode, 2) against Dir(1). Above 0: the JDir is better.
+
+```{r fig-box}
+#| fig-width: 14
+#| fig-height: 10
+p <- ggplot(paired, aes(factor(separation), reduction, fill = fit)) +
+  geom_hline(yintercept = 0, colour = "grey40") +
+  geom_boxplot(outlier.size = 0.4, linewidth = 0.25, position = position_dodge(0.85), width = 0.8) +
+  scale_fill_manual(values = fit_colours, drop = FALSE) +
+  facet_grid(shape + profile ~ a_label) +
+  labs(x = "separation (sd)", y = expression(W[1] ~ "reduction vs the Dirichlet"), fill = NULL) +
+  theme(legend.position = "bottom")
+ggsave(file.path(figures_dir, "fig64_box.pdf"), p, width = 14, height = 10, device = cairo_pdf)
+p
+
+absolute_ge_df <- paired[paired$prior != "JDir(true mode, 2)" & paired$locations == "GE", ]
+absolute_ge_df$a_label <- droplevels(absolute_ge_df$a_label)
+p_ge <- ggplot(absolute_ge_df, aes(factor(separation), reduction, fill = fit)) +
+  geom_hline(yintercept = 0, colour = "grey40") +
+  geom_boxplot(outlier.size = 0.4, linewidth = 0.25, position = position_dodge(0.85), width = 0.8) +
+  scale_fill_manual(values = fit_colours, drop = TRUE) +
+  facet_grid(shape + profile ~ a_label) +
+  labs(x = "separation (sd)", y = expression(W[1] ~ "reduction vs the Dirichlet"), fill = NULL) +
+  theme(legend.position = "bottom")
+ggsave(file.path(figures_dir, "fig64_box_GE.pdf"), p_ge, width = 14, height = 10, device = cairo_pdf)
+p_ge
+
+```
+
+# Fig. 1b: relative reduction of $W_1$, like with like
+
+As Fig. 1, in percent of $W_1$ of the Dirichlet: $100\,(W_1^{\text{Dir}} - W_1^{\text{JDir}}) / W_1^{\text{Dir}}$.
+At most 100; unbounded below where $W_1$ of the Dirichlet is close to 0, so the
+axis is cut at `relative_floor` (the boxes use all values).
+
+```{r fig-box-relative}
+#| fig-width: 14
+#| fig-height: 10
+relative_floor <- -100
+paired$relative <- 100 * paired$reduction / paired$w1_ref
+relative_df <- paired[paired$prior != "JDir(true mode, 2)", ]
+relative_df$a_label <- droplevels(relative_df$a_label)
+
+p <- ggplot(relative_df, aes(factor(separation), relative, fill = fit)) +
+  geom_hline(yintercept = 0, colour = "grey40") +
+  geom_boxplot(outlier.size = 0.4, linewidth = 0.25, position = position_dodge(0.85), width = 0.8) +
+  scale_fill_manual(values = fit_colours, drop = FALSE) +
+  coord_cartesian(ylim = c(relative_floor, 100)) +
+  facet_grid(shape + profile ~ a_label) +
+  labs(x = "separation (sd)", y = expression("relative" ~ W[1] ~ "reduction vs the Dirichlet (%)"), fill = NULL) +
+  theme(legend.position = "bottom")
+ggsave(file.path(figures_dir, "fig64_box_relative.pdf"), p, width = 14, height = 10, device = cairo_pdf)
+p
+
+relative_ge_df <- relative_df[relative_df$locations == "GE", ]
+p_ge <- ggplot(relative_ge_df, aes(factor(separation), relative, fill = fit)) +
+  geom_hline(yintercept = 0, colour = "grey40") +
+  geom_boxplot(outlier.size = 0.4, linewidth = 0.25, position = position_dodge(0.85), width = 0.8) +
+  scale_fill_manual(values = fit_colours, drop = TRUE) +
+  coord_cartesian(ylim = c(relative_floor, 100)) +
+  facet_grid(shape + profile ~ a_label) +
+  labs(x = "separation (sd)", y = expression("relative" ~ W[1] ~ "reduction vs the Dirichlet (%)"), fill = NULL) +
+  theme(legend.position = "bottom")
+ggsave(file.path(figures_dir, "fig64_box_relative_GE.pdf"), p_ge, width = 14, height = 10, device = cairo_pdf)
+p_ge
+
+```
+
+```{r outlier check}
+#| fig-width: 14
+#| fig-height: 10
+ge_df <- relative_df[relative_df$locations == "GE", ]
+
+# absolute reduction, GE only, same layout as the relative figure
+ggplot(ge_df, aes(factor(separation), reduction, fill = fit)) +
+  geom_hline(yintercept = 0, colour = "grey40") +
+  geom_boxplot(outlier.size = 0.4, linewidth = 0.25, position = position_dodge(0.85), width = 0.8) +
+  scale_fill_manual(values = fit_colours, drop = TRUE) +
+  facet_grid(shape + profile ~ a_label) +
+  labs(x = "separation (sd)", y = expression(W[1] ~ "reduction vs the Dirichlet"), fill = NULL) +
+  theme(legend.position = "bottom")
+
+# outliers of the relative reduction, by the boxplot rule within each box
+ge_df$outlier <- FALSE
+box_keys <- unique(ge_df[, c("shape", "profile", "separation", "a", "gamma")])
+for (i in seq_len(nrow(box_keys))) {
+  in_box <- ge_df$shape == box_keys$shape[i] & ge_df$profile == box_keys$profile[i] &
+    ge_df$separation == box_keys$separation[i] & ge_df$a == box_keys$a[i] & ge_df$gamma == box_keys$gamma[i]
+  outlying_values <- boxplot.stats(ge_df$relative[in_box])$out
+  ge_df$outlier[in_box] <- ge_df$relative[in_box] %in% outlying_values
+}
+outliers <- ge_df[ge_df$outlier, c("shape", "profile", "separation", "rep", "a", "gamma",
+                                   "w1_ref", "w1", "reduction", "relative", "M_a_mean_ref", "M_a_mean")]
+outliers <- outliers[order(outliers$relative), ]
+knitr::kable(outliers, digits = 3, row.names = FALSE, caption = "Outliers: Dirichlet (ref) and JDir, mean over the two chains")
+
+# the two chains of the JDir and of its Dirichlet on each outlying dataset
+outlier_chains <- list()
+for (i in seq_len(nrow(outliers))) {
+  outlier_chains[[i]] <- chain_table[chain_table$shape == as.character(outliers$shape[i]) &
+                                       chain_table$profile == as.character(outliers$profile[i]) &
+                                       chain_table$separation == outliers$separation[i] &
+                                       chain_table$rep == outliers$rep[i] &
+                                       chain_table$a == outliers$a[i] &
+                                       chain_table$gamma %in% c(0, outliers$gamma[i]) &
+                                       chain_table$locations == "GE",
+                                     c("shape", "profile", "separation", "rep", "prior", "chain",
+                                       "w1", "M_a_mean", "M_a_sd", "M_na_mean")]
+}
+knitr::kable(do.call(rbind, outlier_chains), digits = 3, row.names = FALSE, caption = "Per chain")
+```
+
+
+# Fig. 1c: reduction in observations to reallocate
+
+As Fig. 1, in observations: $\frac{M^{\text{true}}}{2}\,(W_1^{\text{Dir}} - W_1^{\text{JDir}})\,N$
+is how many fewer observations must change cluster to reach the true sizes
+($N$ = 1000 steep, 625 shallow).
+
+```{r fig-box-observations}
+#| fig-width: 14
+#| fig-height: 10
+N_by_profile <- c(steep = 1000, shallow = 625)   # 6.3 design: smallest cluster has 50 points
+paired$observations <- paired$reduction * M_true / 2 * N_by_profile[as.character(paired$profile)]
+p <- ggplot(paired, aes(factor(separation), observations, fill = fit)) +
+  geom_hline(yintercept = 0, colour = "grey40") +
+  geom_boxplot(outlier.size = 0.4, linewidth = 0.25, position = position_dodge(0.85), width = 0.8) +
+  scale_fill_manual(values = fit_colours, drop = FALSE) +
+  facet_grid(shape + profile ~ a_label, scales = "free_y") +
+  labs(x = "separation (sd)", y = "fewer observations to reallocate than under the Dirichlet", fill = NULL) +
+  theme(legend.position = "bottom")
+ggsave(file.path(figures_dir, "fig64_box_observations.pdf"), p, width = 14, height = 10, device = cairo_pdf)
+p
+```
+
+# Fig. 1d: ARI, like with like
+
+Per dataset: posterior mean ARI (per-draw ARI between the allocation and the true
+labels, averaged over the draws and the two chains) of JDir($a$, $\gamma$) minus
+that of Dir($a$) with the same locations; last column: JDir(true mode, 2) against
+Dir(1). Above 0: the partition agrees better with the truth under the JDir.
+Checks that a lower $W_1$ does not come from a worse partition. Report only (no PDF yet).
+
+```{r fig-ari}
+#| fig-width: 14
+#| fig-height: 10
+paired$ari_difference <- paired$ari - paired$ari_ref
+ggplot(paired, aes(factor(separation), ari_difference, fill = fit)) +
+  geom_hline(yintercept = 0, colour = "grey40") +
+  geom_boxplot(outlier.size = 0.4, linewidth = 0.25, position = position_dodge(0.85), width = 0.8) +
+  scale_fill_manual(values = fit_colours, drop = FALSE) +
+  facet_grid(shape + profile ~ a_label) +
+  labs(x = "separation (sd)", y = "posterior mean ARI minus that of the Dirichlet", fill = NULL) +
+  theme(legend.position = "bottom")
+```
+
+# Fig. 1e: observations to reallocate, paired by dataset
+
+GE locations. For each dataset, the minimum number of observations to reallocate,
+$\frac{M^{\text{true}}}{2}\,W_1\,N$, under the Dirichlet (left end, grey) and under
+the JDir (right end, dark blue), joined by a line: blue if the JDir needs fewer,
+red otherwise. JDir($a$, 1) against Dir($a$); last column: JDir(true mode, 2)
+against Dir(1). Report only (no PDF yet).
+
+```{r fig-slope}
+#| fig-width: 14
+#| fig-height: 10
+slope_df <- paired[paired$locations == "GE" & (paired$gamma == 1 | paired$prior == "JDir(true mode, 2)"), ]
+slope_df$count_ref <- M_true / 2 * slope_df$w1_ref * N_by_profile[as.character(slope_df$profile)]
+slope_df$count_prior <- M_true / 2 * slope_df$w1 * N_by_profile[as.character(slope_df$profile)]
+slope_df$direction <- factor(ifelse(slope_df$count_prior < slope_df$count_ref, "fewer under the JDir", "not fewer"),
+                             levels = c("fewer under the JDir", "not fewer"))
+separation_levels <- sort(unique(slope_df$separation))
+slope_df$x <- match(slope_df$separation, separation_levels)
+ggplot(slope_df) +
+  geom_segment(aes(x = x - 0.2, xend = x + 0.2, y = count_ref, yend = count_prior, colour = direction),
+               linewidth = 0.4, alpha = 0.8) +
+  geom_point(aes(x = x - 0.2, y = count_ref), colour = "grey50", size = 0.8) +
+  geom_point(aes(x = x + 0.2, y = count_prior), colour = "#08306b", size = 0.8) +
+  scale_colour_manual(values = c("fewer under the JDir" = "#4292c6", "not fewer" = "#d6604d"), drop = FALSE) +
+  scale_x_continuous(breaks = seq_along(separation_levels), labels = separation_levels) +
+  facet_grid(shape + profile ~ a_label, scales = "free_y") +
+  labs(x = "separation (sd)", y = "minimum number of observations to reallocate", colour = NULL) +
+  theme(legend.position = "bottom", panel.grid.minor.x = element_blank())
+```
+
+# Fig. 1f: where the reallocation happens, one representative dataset
+
+Gaussian clusters, steep profile, `r chosen_separation` sd, GE locations; the
+dataset whose reduction for JDir(true mode, 2) against Dir(1) is closest to the
+median of the 10 datasets. Bars: posterior mean of the sorted cluster proportions
+(ranks padded with zeros); dashed: true sizes; red: the gap between the two, i.e.
+where observations must move. Legend: posterior mean of the minimum number of
+observations to reallocate. Report only (no PDF yet).
+
+```{r fig-reallocation-bars}
+#| fig-width: 9
+#| fig-height: 4.5
+bar_pair <- c("Dir(1)", "JDir(true mode, 2)")
+bar_ranks <- 5
+candidates <- paired[paired$prior == bar_pair[2] & paired$shape == "Gaussian" & paired$profile == "steep" &
+                       paired$separation == chosen_separation & paired$locations == "GE", ]
+bar_rep <- candidates$rep[which.min(abs(candidates$reduction - median(candidates$reduction)))]
+bar_rows <- NULL
+for (prior in bar_pair) {
+  jobs <- design[design$shape == "Gaussian" & design$profile == "steep" & design$separation == chosen_separation &
+                   design$rep == bar_rep & design$locations == "GE" & design$prior == prior &
+                   (is.null(design$lambda) | design$lambda == 3), ]
+  draws <- NULL
+  for (i in seq_len(nrow(jobs))) {
+    result <- readRDS(jobs$file[i])
+    proportions <- result$sorted_sizes / result$N
+    padded <- matrix(0, nrow(proportions), bar_ranks)
+    k_max <- min(ncol(proportions), bar_ranks)
+    padded[, 1:k_max] <- proportions[, 1:k_max]
+    draws <- rbind(draws, padded)
+  }
+  bar_rows <- rbind(bar_rows, data.frame(prior = prior, rank = 1:bar_ranks, estimate = colMeans(draws)))
+}
+data <- datasets[[sprintf("steep_s%.2f_rep%02d", chosen_separation, bar_rep)]]
+truth <- c(sort(data$true_sizes, decreasing = TRUE) / sum(data$true_sizes), rep(0, bar_ranks - M_true))
+bar_rows$truth <- truth[bar_rows$rank]
+bar_rows$x <- bar_rows$rank + ifelse(bar_rows$prior == bar_pair[1], -0.2, 0.2)
+counts <- per_dataset[per_dataset$shape == "Gaussian" & per_dataset$profile == "steep" &
+                        per_dataset$separation == chosen_separation & per_dataset$rep == bar_rep &
+                        per_dataset$locations == "GE" & per_dataset$prior %in% bar_pair, ]
+count_labels <- setNames(paste0(counts$prior, ": ", round(M_true / 2 * counts$w1 * N_by_profile[["steep"]]),
+                                " observations"), counts$prior)
+bar_rows$prior_label <- factor(count_labels[bar_rows$prior], levels = count_labels[bar_pair])
+ggplot(bar_rows) +
+  geom_col(aes(x, estimate, fill = prior_label), width = 0.36) +
+  geom_rect(aes(xmin = x - 0.18, xmax = x + 0.18, ymin = pmin(estimate, truth), ymax = pmax(estimate, truth)),
+            fill = "#d6604d", alpha = 0.6) +
+  geom_segment(aes(x = rank - 0.45, xend = rank + 0.45, y = truth, yend = truth),
+               colour = "grey20", linetype = "dashed", linewidth = 0.4) +
+  scale_fill_manual(values = setNames(c("grey60", "#08306b"), levels(bar_rows$prior_label))) +
+  scale_x_continuous(breaks = 1:bar_ranks) +
+  labs(title = paste("dataset", bar_rep), x = "rank of the cluster (1 = largest)",
+       y = "cluster proportion", fill = NULL) +
+  theme(legend.position = "bottom", panel.grid.minor.x = element_blank())
+```
+
+# Fig. 2: $W_1$ by separation
+
+Mean over the datasets; solid: GE, dashed: iid locations.
+
+```{r fig-w1-lines}
+#| fig-width: 14
+#| fig-height: 10
+line_df <- per_dataset |>
+  group_by(shape, profile, separation, a_label, gamma_label, locations) |>
+  summarise(w1 = mean(w1), .groups = "drop")
+p <- ggplot(line_df, aes(separation, w1, colour = gamma_label, linetype = locations)) +
+  geom_line() +
+  geom_point(size = 1) +
+  scale_colour_manual(values = gamma_colours) +
+  scale_linetype_manual(values = c(GE = "solid", iid = "dashed")) +
+  facet_grid(shape + profile ~ a_label, scales = "free_y") +
+  labs(x = "separation (sd)", y = expression("posterior mean" ~ W[1]), colour = NULL, linetype = NULL) +
+  theme(legend.position = "bottom")
+ggsave(file.path(figures_dir, "fig64_w1_lines.pdf"), p, width = 14, height = 10, device = cairo_pdf)
+p
+```
+
+# Fig. 3: posterior of $M_a$
+
+Share of draws at each value of $M_a$, pooled over the datasets and both chains;
+GE (blue) and iid (grey) locations; red: true number of clusters. Columns: $a$,
+rows: $\gamma$ (top: Dirichlet). Paper: separation `r chosen_separation` sd.
+
+```{r fig-Ma-bars}
+#| fig-width: 12
+#| fig-height: 8
+complete_keys <- per_dataset[, c("shape", "profile", "separation", "rep", "prior", "locations")]
+bar_df <- merge(share_table, complete_keys) |>
+  group_by(shape, profile, separation, prior, a, gamma, locations) |>
+  mutate(n_chains = n_distinct(paste(rep, chain))) |>
+  group_by(shape, profile, separation, prior, a, gamma, locations, M_a) |>
+  summarise(share = sum(share / n_chains), .groups = "drop")
+bar_df <- add_labels(as.data.frame(bar_df))
+bar_df <- bar_df[bar_df$prior != "JDir(true mode, 2)", ]
+bar_df$a_label <- droplevels(bar_df$a_label)
+bar_df$gamma_label <- droplevels(bar_df$gamma_label)
+for (shape in shapes) {
+  for (profile in profiles) {
+    for (separation in separation_grid) {
+      cell <- bar_df[bar_df$shape == shape & bar_df$profile == profile & bar_df$separation == separation, ]
+      if (nrow(cell) == 0) next
+      p <- ggplot(cell, aes(M_a, share, fill = locations)) +
+        geom_col(position = position_dodge(0.8), width = 0.75) +
+        geom_vline(xintercept = M_true, colour = "red", linetype = "dashed", linewidth = 0.3) +
+        scale_fill_manual(values = location_colours) +
+        scale_x_continuous(breaks = function(limits) seq(1, ceiling(limits[2]))) +
+        facet_grid(gamma_label ~ a_label) +
+        labs(title = paste0(shape, ", ", profile, ", ", separation, " sd"),
+             x = expression(M[a]), y = "share of draws", fill = NULL) +
+        theme(legend.position = "bottom")
+      print(p)
+      if (separation == chosen_separation) {
+        ggsave(file.path(figures_dir, sprintf("fig64_Ma_%s_%s.pdf", shape, profile)), p + labs(title = NULL),
+               width = 12, height = 8, device = cairo_pdf)
+      }
+    }
+  }
+}
+```
+
+# Fig. 3c: $M$ and $M_a$ for small $a$
+
+Gaussian clusters, steep profile, 3 sd (the only cell with $a < 0.5$). Estimated
+posterior probability of each value, pooled over the datasets and both chains;
+red: true number of clusters. Bars keep half the width when the other bar of a
+pair is missing.
+
+```{r fig-M-small-a}
+#| fig-width: 12
+#| fig-height: 6
+if (is.null(count_table)) {
+  cat("No finished chains with small a yet\n")
+} else {
+  small_df <- count_table |>
+    group_by(prior, a, gamma, locations, lambda, variable) |>
+    mutate(n_chains = n_distinct(paste(rep, chain))) |>
+    group_by(prior, a, gamma, locations, lambda, variable, value) |>
+    summarise(share = sum(share / n_chains), .groups = "drop")
+  small_df <- as.data.frame(small_df)
+  small_df$a_label <- factor(paste("a =", small_df$a), levels = paste("a =", rev(small_a_values)))
+  small_df$gamma_label <- droplevels(factor(paste("gamma =", small_df$gamma), levels = gamma_levels))
+  small_df$variable <- factor(small_df$variable, levels = c("M", "M_a"))
+  small_df$locations <- factor(small_df$locations, levels = c("GE", "iid"))
+  small_df$lambda_label <- factor(paste("vartheta ==", small_df$lambda), levels = paste("vartheta ==", c(1, 3, 5, 10)))
+
+  # variant 1 (report only): M and M_a in separate columns, gamma as colours, GE and iid, lambda = 3
+  p <- ggplot(small_df[small_df$lambda == 3, ], aes(value, share, fill = gamma_label)) +
+    geom_col(position = position_dodge(0.8, preserve = "single"), width = 0.75) +
+    geom_vline(xintercept = M_true, colour = "red", linetype = "dashed", linewidth = 0.3) +
+    scale_fill_manual(values = gamma_colours) +
+    scale_x_continuous(breaks = function(limits) seq(1, ceiling(limits[2]))) +
+    facet_grid(locations ~ a_label + variable) +
+    labs(x = "number of components", y = "estimated posterior probability", fill = NULL) +
+    theme(legend.position = "bottom")
+  print(p)
+}
+```
+
+## Dirichlet against JDir($a$, 1), by $\lambda$
+
+GE locations; Dir($a$) (grey) and JDir($a$, 1) (blue) side by side; rows: the rate
+$\lambda$ of the prior $M - 1 \sim \text{Poisson}(\lambda)$ ($\lambda = 3$ is the
+default, $E(M) = 1 + \lambda$); columns: $a$ and $M$ / $M_a$.
+
+```{r fig-M-dir-vs-jdir}
+#| fig-width: 14
+#| fig-height: 10
+compare_a_values <- c(0.1, 0.01)
+if (!is.null(count_table)) {
+  compare_df <- small_df[small_df$locations == "GE" & small_df$gamma %in% c(0, 1) &
+                           small_df$a %in% compare_a_values, ]
+  compare_df$a_label <- factor(paste("a =", compare_df$a), levels = paste("a =", compare_a_values))
+  compare_df$prior_type <- factor(ifelse(compare_df$gamma == 0, "Dir(a)", "JDir(a, 1)"),
+                                  levels = c("Dir(a)", "JDir(a, 1)"))
+  compare_df$lambda_label <- droplevels(compare_df$lambda_label)
+  p <- ggplot(compare_df, aes(value, share, fill = prior_type)) +
+    geom_col(position = position_dodge(0.8, preserve = "single"), width = 0.75) +
+    geom_vline(xintercept = M_true, colour = "red", linetype = "dashed", linewidth = 0.3) +
+    scale_fill_manual(values = c("Dir(a)" = "grey60", "JDir(a, 1)" = "#4292c6")) +
+    scale_x_continuous(breaks = function(limits) seq(1, ceiling(limits[2]))) +
+    facet_grid(lambda_label ~ a_label + variable, labeller = labeller(lambda_label = label_parsed)) +
+    labs(x = "number of components", y = "estimated posterior probability", fill = NULL) +
+    theme(legend.position = "bottom")
+  ggsave(file.path(figures_dir, "fig64_M_dir_vs_jdir.pdf"), p, width = 14, height = 10, device = cairo_pdf)
+  print(p)
+}
+```
+
+# Fig. 4: summaries of $M_a$ by separation
+
+Per chain: posterior mean and posterior sd of $M_a$, $P(M_a = 4)$ and the mean
+number of non-allocated components $M - M_a$; then the mean over the datasets.
+Solid: GE, dashed: iid locations.
+
+```{r fig-Ma-metrics}
+#| fig-width: 14
+#| fig-height: 9
+metrics <- c(M_a_mean = "posterior mean of M_a", M_a_sd = "posterior sd of M_a",
+             p_M_a_true = "P(M_a = 4)", M_na_mean = "mean of M - M_a")
+metric_df <- NULL
+for (metric in names(metrics)) {
+  summary_metric <- per_dataset |>
+    group_by(shape, profile, separation, a_label, gamma_label, locations) |>
+    summarise(value = mean(.data[[metric]]), .groups = "drop")
+  metric_df <- rbind(metric_df, data.frame(summary_metric, metric = metrics[[metric]]))
+}
+metric_df$metric <- factor(metric_df$metric, levels = metrics)
+for (shape in shapes) {
+  for (profile in profiles) {
+    cell <- metric_df[metric_df$shape == shape & metric_df$profile == profile, ]
+    if (nrow(cell) == 0) next
+    p <- ggplot(cell, aes(separation, value, colour = gamma_label, linetype = locations)) +
+      geom_line() +
+      geom_point(size = 1) +
+      scale_colour_manual(values = gamma_colours) +
+      scale_linetype_manual(values = c(GE = "solid", iid = "dashed")) +
+      facet_grid(metric ~ a_label, scales = "free_y") +
+      labs(title = paste0(shape, ", ", profile), x = "separation (sd)", y = NULL, colour = NULL,
+           linetype = NULL) +
+      theme(legend.position = "bottom")
+    print(p)
+    ggsave(file.path(figures_dir, sprintf("fig64_Ma_metrics_%s_%s.pdf", shape, profile)), p + labs(title = NULL),
+           width = 14, height = 9, device = cairo_pdf)
+  }
+}
+```
+
+# Fig. 5: sorted cluster sizes for one dataset
+
+Gaussian clusters, `r showcase_profile` profile, `r chosen_separation` sd, dataset
+`r showcase_rep`, GE locations. Posterior mean and 90% interval of the sorted
+cluster proportions (both chains pooled); black crosses: truth.
+
+```{r fig-sizes}
+#| fig-width: 14
+#| fig-height: 4
+size_rows <- list()
+for (item in showcase) {
+  job <- item$job
+  if (job$shape != "Gaussian" || job$profile != showcase_profile || job$locations != "GE") next
+  proportions <- item$sorted_sizes / item$N
+  for (k in 1:max_rank) {
+    value <- if (k <= ncol(proportions)) proportions[, k] else rep(0, nrow(proportions))
+    size_rows[[length(size_rows) + 1]] <- data.frame(prior = job$prior, a = job$a, gamma = job$gamma,
+                                                     rank = k, value = value)
+  }
+}
+size_df <- do.call(rbind, size_rows) |>
+  group_by(prior, a, gamma, rank) |>
+  summarise(mean = mean(value), lower = quantile(value, 0.05), upper = quantile(value, 0.95),
+            .groups = "drop")
+size_df <- as.data.frame(size_df)
+size_df$a_label <- factor(ifelse(size_df$prior == "JDir(true mode, 2)", "true mode", paste("a =", size_df$a)),
+                          levels = a_levels)
+size_df$gamma_label <- factor(paste("gamma =", size_df$gamma), levels = gamma_levels)
+data <- datasets[[sprintf("%s_s%.2f_rep%02d", showcase_profile, chosen_separation, showcase_rep)]]
+truth <- c(sort(data$true_sizes, decreasing = TRUE) / sum(data$true_sizes), rep(0, max_rank - M_true))
+truth_df <- expand.grid(rank = 1:max_rank, a_label = factor(a_levels, levels = a_levels))
+truth_df$value <- truth[truth_df$rank]
+p <- ggplot(size_df, aes(rank, mean, colour = gamma_label)) +
+  geom_pointrange(aes(ymin = lower, ymax = upper), position = position_dodge(0.6), size = 0.2) +
+  geom_point(data = truth_df, aes(rank, value), inherit.aes = FALSE, shape = 4, size = 2) +
+  scale_colour_manual(values = gamma_colours) +
+  scale_x_continuous(breaks = 1:max_rank) +
+  facet_wrap(~ a_label, nrow = 1) +
+  labs(x = "rank of the cluster (1 = largest)", y = "cluster proportion", colour = NULL) +
+  theme(legend.position = "bottom", panel.grid.minor.x = element_blank())
+ggsave(file.path(figures_dir, "fig64_sizes.pdf"), p, width = 14, height = 4, device = cairo_pdf)
+p
+```
+
+# Fig. 5b: posterior of the sorted cluster sizes for one dataset
+
+For each draw the cluster proportions (from the allocations) are sorted and
+padded with zeros to `violin_ranks` ranks; the $k$-th one enters the violin of
+rank $k$; both chains pooled. Gaussian clusters, `r showcase_profile` profile,
+`r chosen_separation` sd, dataset `r showcase_rep`, GE locations; colour:
+$\gamma$ (grey: Dirichlet); last column: JDir(true mode, 2) with Dir(1); short
+dashed lines: true sizes.
+
+```{r fig-posterior-violins}
+#| fig-width: 14
+#| fig-height: 4.5
+violin_ranks <- 5
+violin_rows <- list()
+for (item in showcase) {
+  job <- item$job
+  if (job$shape != "Gaussian" || job$profile != showcase_profile || job$locations != "GE") next
+  is_true_mode <- job$prior == "JDir(true mode, 2)"
+  if (!(job$a %in% box_a_values || is_true_mode)) next
+  panels <- if (is_true_mode) "true mode" else paste("a =", job$a)
+  if (job$prior == "Dir(1)") panels <- c(panels, "true mode")   # Dir(1) is also the reference of the true-mode JDir
+  proportions <- item$sorted_sizes / item$N
+  for (panel in panels) {
+    for (k in 1:violin_ranks) {
+      value <- if (k <= ncol(proportions)) proportions[, k] else rep(0, nrow(proportions))
+      violin_rows[[length(violin_rows) + 1]] <- data.frame(panel = panel, prior = job$prior,
+                                                           gamma = job$gamma, rank = k, value = value)
+    }
+  }
+}
+violin_df <- do.call(rbind, violin_rows)
+violin_df$panel <- factor(violin_df$panel, levels = c(paste("a =", box_a_values), "true mode"))
+violin_df$gamma_label <- factor(paste("gamma =", violin_df$gamma), levels = gamma_levels)
+gamma_offsets <- c("gamma = 0" = -0.22, "gamma = 0.5" = 0, "gamma = 1" = 0.22, "gamma = 2" = 0.22)
+violin_df$x <- violin_df$rank + gamma_offsets[as.character(violin_df$gamma_label)]
+data <- datasets[[sprintf("%s_s%.2f_rep%02d", showcase_profile, chosen_separation, showcase_rep)]]
+truth <- c(sort(data$true_sizes, decreasing = TRUE) / sum(data$true_sizes), rep(0, violin_ranks - M_true))
+truth_df <- data.frame(rank = 1:violin_ranks, value = truth)
+p <- ggplot(violin_df, aes(x, value, fill = gamma_label, group = interaction(prior, rank))) +
+  geom_segment(data = truth_df, aes(x = rank - 0.45, xend = rank + 0.45, y = value, yend = value),
+               inherit.aes = FALSE, colour = "grey40", linewidth = 0.4, linetype = "dashed") +
+  geom_violin(width = 0.2, scale = "width", colour = NA, alpha = 0.85) +
+  scale_fill_manual(values = gamma_colours) +
+  scale_x_continuous(breaks = 1:violin_ranks) +
+  facet_wrap(~ panel, nrow = 1) +
+  labs(x = "rank of the cluster (1 = largest)", y = "cluster proportion", fill = NULL) +
+  theme(legend.position = "bottom", panel.grid.minor.x = element_blank())
+ggsave(file.path(figures_dir, "fig64_posterior_violins.pdf"), p, width = 14, height = 4.5, device = cairo_pdf)
+p
+```
+
+# Modal profiles of the priors at $M = 4$
+
+The mode depends on $r = (a - 1)/\gamma$ only; for $r \le 0$ there is no interior
+mode.
+
+```{r modes}
+jdir_modal_profile <- function(r, M) {
+  negative_log_kernel <- function(par) {
+    w <- exp(c(par, 0))
+    w <- w / sum(w)
+    -(r * sum(log(w)) + 2 * sum(log(as.numeric(dist(w)))))
+  }
+  optimum <- optim(log(M:2), negative_log_kernel, method = "BFGS",
+                   control = list(maxit = 10000, reltol = 1e-14))
+  w <- exp(c(optimum$par, 0))
+  sort(w / sum(w), decreasing = TRUE)
+}
+prior_table <- unique(design[design$gamma > 0, c("profile", "prior", "a", "gamma")])
+prior_table$r <- (prior_table$a - 1) / prior_table$gamma
+prior_table$modal_profile <- NA_character_
+for (i in seq_len(nrow(prior_table))) {
+  if (prior_table$r[i] > 0) {
+    prior_table$modal_profile[i] <- paste(sprintf("%.2f", jdir_modal_profile(prior_table$r[i], M_true)),
+                                          collapse = " / ")
+  } else {
+    prior_table$modal_profile[i] <- "no interior mode"
+  }
+}
+# the grid priors are the same for both profiles
+prior_table <- prior_table[prior_table$prior == "JDir(true mode, 2)" | prior_table$profile == "steep", ]
+prior_table$profile[prior_table$prior != "JDir(true mode, 2)"] <- "both"
+knitr::kable(prior_table, row.names = FALSE, digits = 2)
+```
+
+# Convergence: do the two starts agree?
+
+Per dataset, prior and location prior: absolute difference between the chains
+started on 1 and on 10 clusters, in the posterior mean of $M_a$ (top) and in
+$W_1$ relative to their mean (bottom).
+
+```{r fig-starts}
+#| fig-width: 14
+#| fig-height: 10
+keys <- c("shape", "profile", "separation", "rep", "prior", "a", "gamma", "locations")
+chain_1 <- chain_table[chain_table$chain == 1, c(keys, "w1", "M_a_mean")]
+chain_2 <- chain_table[chain_table$chain == 2, c(keys, "w1", "M_a_mean")]
+starts <- merge(chain_1, chain_2, by = keys, suffixes = c("_1", "_10"))
+starts$M_a_difference <- abs(starts$M_a_mean_1 - starts$M_a_mean_10)
+starts$w1_relative_difference <- abs(starts$w1_1 - starts$w1_10) / ((starts$w1_1 + starts$w1_10) / 2)
+starts <- add_labels(starts)
+start_df <- rbind(
+  data.frame(starts[, c("shape", "profile", "a_label", "gamma_label", "locations")],
+             metric = "|difference in mean M_a|", value = starts$M_a_difference),
+  data.frame(starts[, c("shape", "profile", "a_label", "gamma_label", "locations")],
+             metric = "relative difference in W1", value = starts$w1_relative_difference))
+p <- ggplot(start_df, aes(a_label, value, fill = gamma_label)) +
+  geom_boxplot(outlier.size = 0.4, linewidth = 0.25, position = position_dodge(0.85), width = 0.8) +
+  scale_fill_manual(values = gamma_colours) +
+  facet_grid(metric ~ shape + profile + locations, scales = "free_y") +
+  labs(x = NULL, y = NULL, fill = NULL) +
+  theme(legend.position = "bottom", axis.text.x = element_text(angle = 45, hjust = 1))
+ggsave(file.path(figures_dir, "fig64_starts.pdf"), p, width = 14, height = 10, device = cairo_pdf)
+p
+```
+
+## Traces of $M_a$
+
+Gaussian clusters, `r showcase_profile` profile, `r chosen_separation` sd, dataset
+`r showcase_rep`, GE locations; saved draws after burn-in, coloured by start.
+
+```{r fig-traces}
+#| fig-width: 14
+#| fig-height: 9
+trace_rows <- list()
+for (item in showcase) {
+  job <- item$job
+  if (job$shape != "Gaussian" || job$profile != showcase_profile || job$locations != "GE") next
+  trace_rows[[length(trace_rows) + 1]] <- data.frame(
+    prior = job$prior, start = paste("start on", job$start_clusters),
+    iteration = seq_along(item$M_a), M_a = item$M_a)
+}
+trace_df <- do.call(rbind, trace_rows)
+trace_df$prior <- factor(trace_df$prior, levels = unique(design$prior))
+p <- ggplot(trace_df, aes(iteration, M_a, colour = start)) +
+  geom_step(linewidth = 0.25, alpha = 0.8) +
+  geom_hline(yintercept = M_true, colour = "red", linetype = "dashed", linewidth = 0.3) +
+  scale_colour_manual(values = c("start on 1" = "black", "start on 10" = "#e6550d")) +
+  facet_wrap(~ prior) +
+  labs(x = "iteration", y = expression(M[a]), colour = NULL) +
+  theme(legend.position = "bottom")
+ggsave(file.path(figures_dir, "fig64_traces.pdf"), p, width = 14, height = 9, device = cairo_pdf)
+p
+```
+
+# Numbers for the text
+
+GE locations, all separations and both profiles, per cluster shape. Gain:
+relative reduction of the mean $W_1$ in percent, $100\,(1 - \bar W_1^{\text{JDir}} / \bar W_1^{\text{Dir}})$,
+over the matched datasets; wins: datasets in which the JDir has the lower $W_1$,
+out of `N`. SdRatio: mean posterior sd of $M_a$ under the grid JDirs divided by
+that under the matching Dir($a$); MaDiff: mean difference in the posterior mean
+of $M_a$ (JDir minus Dir($a$)); PTrue: mean $P(M_a = 4)$ over all priors.
+
+```{r numbers}
+numbers <- c()
+for (shape in shapes) {
+  shape_name <- if (shape == "Gaussian") "Gauss" else "Skew"
+  grid <- paired[paired$shape == shape & paired$locations == "GE" & paired$prior != "JDir(true mode, 2)", ]
+  true_mode <- paired[paired$shape == shape & paired$locations == "GE" & paired$prior == "JDir(true mode, 2)", ]
+  numbers[paste0("VarM", shape_name, "JDirVsDirGain")] <- round(100 * (1 - mean(grid$w1) / mean(grid$w1_ref)))
+  numbers[paste0("VarM", shape_name, "JDirVsDirWins")] <- sum(grid$w1 < grid$w1_ref)
+  numbers[paste0("VarM", shape_name, "JDirVsDirN")] <- nrow(grid)
+  numbers[paste0("VarM", shape_name, "TrueJDirVsDirOneGain")] <- round(100 * (1 - mean(true_mode$w1) / mean(true_mode$w1_ref)))
+  numbers[paste0("VarM", shape_name, "TrueJDirVsDirOneWins")] <- sum(true_mode$w1 < true_mode$w1_ref)
+  numbers[paste0("VarM", shape_name, "TrueJDirVsDirOneN")] <- nrow(true_mode)
+  numbers[paste0("VarM", shape_name, "SdRatio")] <- sprintf("%.2f", mean(grid$M_a_sd) / mean(grid$M_a_sd_ref))
+  numbers[paste0("VarM", shape_name, "MaDiff")] <- sprintf("%.2f", mean(grid$M_a_mean - grid$M_a_mean_ref))
+  for (locations in c("GE", "iid")) {
+    rows <- per_dataset[per_dataset$shape == shape & per_dataset$locations == locations, ]
+    numbers[paste0("VarM", shape_name, "PTrue", if (locations == "GE") "GE" else "IID")] <-
+      sprintf("%.2f", mean(rows$p_M_a_true))
+  }
+}
+# ARI, like with like: grid JDirs (box_a_values) against Dir(a), GE locations, both shapes
+ari_ge <- paired[paired$locations == "GE" & paired$prior != "JDir(true mode, 2)", ]
+numbers["VarMAriMedian"] <- sprintf("%.3f", median(ari_ge$ari_difference))
+numbers["VarMAriShare"] <- round(100 * mean(ari_ge$ari_difference >= 0))
+numbers["VarMNfinished"] <- nrow(chain_table)
+numbers["VarMNchains"] <- nrow(design)
+tex <- c("% generated by analysis/paper/varM_figures.qmd -- do not edit by hand",
+         "% Gain: relative W1 reduction in percent (no % sign); Wins: datasets with the lower W1, out of N",
+         sprintf("\\newcommand{\\%s}{%s}", names(numbers), numbers))
+writeLines(tex, numbers_file)
+knitr::kable(data.frame(macro = names(numbers), value = numbers), row.names = FALSE)
+```

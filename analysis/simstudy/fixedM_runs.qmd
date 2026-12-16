@@ -1,0 +1,349 @@
+---
+title: "Section 6.3 runs: fixed M"
+format:
+  html:
+    embed-resources: true
+    toc: true
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+Runs for Section 6.3, on the design of `jdir_skewed_grid`. Every chain is
+saved as its own rds file and skipped if the file exists, so the file can be
+re-rendered after an interruption (the Gaussian chains of the previous version
+are reused). The figures are made in `analysis/paper/fixedM_figures.qmd`.
+
+- **Data**: $M = 4$ clusters, centres on the spiral with consecutive centres
+  $s$ sd apart, unit covariances, data standardised. Gaussian clusters, and
+  skewed clusters as in `jdir_skewed_example` (clusters 1–3 skew-normal with
+  shape 10, long tail pointing away from the next cluster, standardised to
+  mean 0 and variance 1; cluster 4 normal). True profiles steep
+  (0.60 / 0.25 / 0.10 / 0.05) and flat (0.45 / 0.30 / 0.17 / 0.08); $N$ such
+  that the smallest cluster has 50 points; 10 datasets per cell.
+- **Priors**: Dir(0.1), Dir(1); placed on the true profile:
+  asymmetric $\mathrm{Dir}(1 + 10 M w^{\text{true}})$ (each $\alpha_k$ fixed to its
+  component) and JDir(true mode, 2), $a = 1 + 2 r^\ast$, $r^\ast$ the $r$ whose modal
+  profile is closest to the truth in $W_1$; elicited from "the largest is about
+  half, the smallest a few percent": JDir(3, 1, 2) and JDir(9, 1, 8).
+- **Matched priors (added 2 Dec)**: spread = total sd of the sorted weights,
+  $(\sum_k \operatorname{var} w_{(k)})^{1/2}$, from 400,000 prior draws.
+  JDir(true mode, matched) = JD(1 + $\gamma r^\ast$, $\gamma$) as spread as Dir(true mode):
+  $\gamma$ = 0.85 steep, 0.38 flat. Dir(true mode, matched) = Dir(1 + $c M w^{\text{true}}$)
+  as concentrated as JDir(true mode, 2): $c$ = 21 steep, 57 flat.
+- **Model**: fixed $M$, GE locations with $\zeta = 1$, $\gamma$ and $\zeta$ fixed,
+  inverse-Wishart default. Ablation (Gaussian clusters): iid $N(0, I)$ locations
+  for Dir(1), Dir(true mode) and JDir(true mode, 2).
+- **Chains**: 2 per prior and dataset, each started from its own random
+  allocation; the same two starts for every prior on a dataset.
+
+```{r setup}
+library(parallel)
+
+pkg_root <- rprojroot::find_package_root_file()
+devtools::load_all(pkg_root, quiet = TRUE)
+
+results_dir <- file.path(pkg_root, "analysis", "simstudy", "results", "fixedM")
+fits_dir <- file.path(results_dir, "fits")
+dir.create(fits_dir, recursive = TRUE, showWarnings = FALSE)
+
+M <- 4
+D <- 2
+shapes <- c("Gaussian", "skewed")
+true_profiles <- list(steep = c(0.60, 0.25, 0.10, 0.05),
+                      flat = c(0.45, 0.30, 0.17, 0.08))
+smallest_cluster_size <- 50
+separation_grid <- c(2.5, 2.75, 3, 3.25, 3.5, 4, 4.5)
+n_reps <- 10
+n_chains <- 2
+skew_shape <- 10
+zeta <- 1                    # GE location repulsion, fixed
+oracle_mass <- 10            # Dir(true mode): alpha = 1 + oracle_mass * M * w_true
+matched_gamma <- c(steep = 0.85, flat = 0.38)   # JDir(true mode, matched): as spread as Dir(true mode)
+matched_mass <- c(steep = 21, flat = 57)        # Dir(true mode, matched): as concentrated as JDir(true mode, 2)
+ablation_priors <- c("Dir(1)", "Dir(true mode)", "JDir(true mode, 2)")
+n_save <- 3000
+n_burn <- 3000
+n_keep <- 1000               # thinned sorted-size draws stored per chain (for the figures)
+weights_n_rep <- 10          # Dirichlet-proposal MH steps for the weights per iteration (gamma > 0)
+n_cores <- detectCores() - 2
+
+# modal profile of JDir(a, gamma, M): depends on r = (a - 1) / gamma only
+jdir_modal_profile <- function(r, M) {
+  negative_log_kernel <- function(par) {
+    w <- exp(c(par, 0))
+    w <- w / sum(w)
+    log_vandermonde <- 0
+    for (i in 1:(M - 1)) {
+      for (j in (i + 1):M) {
+        log_vandermonde <- log_vandermonde + log(abs(w[i] - w[j]))
+      }
+    }
+    -(r * sum(log(w)) + 2 * log_vandermonde)
+  }
+  optimum <- optim(log(M:2), negative_log_kernel, method = "BFGS",
+                   control = list(maxit = 10000, reltol = 1e-14))
+  w <- exp(c(optimum$par, 0))
+  sort(w / sum(w), decreasing = TRUE)
+}
+
+# cluster centres on a spiral, consecutive centres `separation` apart
+spiral_centres <- function(M, separation) {
+  b <- separation / (2 * pi)
+  theta <- numeric(M)
+  for (j in 2:M) {
+    candidates <- seq(theta[j - 1], theta[j - 1] + 4 * pi, by = 1e-4)
+    distances <- sqrt((b * candidates * cos(candidates) - b * theta[j - 1] * cos(theta[j - 1]))^2 +
+                      (b * candidates * sin(candidates) - b * theta[j - 1] * sin(theta[j - 1]))^2)
+    theta[j] <- candidates[which(distances >= separation)[1]]
+  }
+  cbind(b * theta * cos(theta), b * theta * sin(theta))
+}
+```
+
+# True profiles and the JDir placed on them
+
+```{r r-star}
+r_grid <- seq(0.25, 30, by = 0.25)
+modal_profiles <- t(sapply(r_grid, jdir_modal_profile, M = M))
+r_star <- NULL
+for (profile in names(true_profiles)) {
+  w1 <- rowMeans(abs(sweep(modal_profiles, 2, true_profiles[[profile]])))
+  best <- which.min(w1)
+  r_star <- rbind(r_star, data.frame(
+    profile = profile, N = ceiling(smallest_cluster_size / min(true_profiles[[profile]])),
+    truth = paste(true_profiles[[profile]], collapse = " / "), r_star = r_grid[best],
+    modal_profile = paste(round(modal_profiles[best, ], 3), collapse = " / "), W1 = w1[best]))
+}
+saveRDS(r_star, file.path(results_dir, "r_star.rds"))
+knitr::kable(r_star, digits = 4)
+```
+
+# Datasets
+
+The noise depends on the cluster shape, profile and replicate only, so across
+separations the datasets differ only in the positions of the centres. The
+Gaussian datasets are the same as in the previous version.
+
+```{r datasets}
+delta <- skew_shape / sqrt(1 + skew_shape^2)
+datasets <- list()
+for (shape in shapes) {
+  for (p in seq_along(true_profiles)) {
+    profile <- names(true_profiles)[p]
+    w <- true_profiles[[profile]]
+    N <- ceiling(smallest_cluster_size / min(w))
+    true_sizes <- round(N * w)
+    true_sizes[1] <- N - sum(true_sizes[-1])
+    true_z <- rep(1:M, true_sizes)
+    for (separation in separation_grid) {
+      centres <- spiral_centres(M, separation)
+      # direction of the skew: away from the next cluster (cluster M: normal)
+      directions <- matrix(NA_real_, M, D)
+      for (j in 1:(M - 1)) {
+        direction <- centres[j, ] - centres[j + 1, ]
+        directions[j, ] <- direction / sqrt(sum(direction^2))
+      }
+      directions[M, ] <- c(1, 0)
+      for (rep in 1:n_reps) {
+        if (shape == "Gaussian") {
+          set.seed(100 * p + rep)
+          noise <- matrix(rnorm(D * N), N, D)
+          y <- centres[true_z, ] + noise
+          key <- sprintf("%s_s%.2f_rep%02d", profile, separation, rep)
+        } else {
+          set.seed(500 + 100 * p + rep)
+          y <- matrix(NA_real_, N, D)
+          for (j in 1:M) {
+            members <- which(true_z == j)
+            n <- length(members)
+            if (j < M) {
+              along <- delta * abs(rnorm(n)) + sqrt(1 - delta^2) * rnorm(n)
+              along <- (along - delta * sqrt(2 / pi)) / sqrt(1 - 2 * delta^2 / pi)
+            } else {
+              along <- rnorm(n)
+            }
+            across <- rnorm(n)
+            normal <- c(-directions[j, 2], directions[j, 1])
+            y[members, ] <- cbind(centres[j, 1] + along * directions[j, 1] + across * normal[1],
+                                  centres[j, 2] + along * directions[j, 2] + across * normal[2])
+          }
+          key <- sprintf("skewed_%s_s%.2f_rep%02d", profile, separation, rep)
+        }
+        datasets[[key]] <- list(y = y, true_z = true_z, true_sizes = true_sizes, profile = w,
+                                centres = centres, directions = directions, shape = shape)
+      }
+    }
+  }
+}
+saveRDS(datasets, file.path(results_dir, "datasets.rds"))
+```
+
+# Design
+
+```{r design}
+design <- NULL
+for (shape in shapes) {
+  for (profile in names(true_profiles)) {
+    r <- r_star$r_star[r_star$profile == profile]
+    priors <- data.frame(
+      prior = c("Dir(0.1)", "Dir(1)", "Dir(true mode)", "JDir(true mode, 2)",
+                "JDir(3, 1, 2)", "JDir(9, 1, 8)",
+                "Dir(true mode, matched)", "JDir(true mode, matched)"),
+      group = c("baseline", "baseline", "true mode", "true mode", "elicited", "elicited",
+                "matched", "matched"),
+      a = c(0.1, 1, NA, 1 + 2 * r, 3, 9, NA, 1 + matched_gamma[[profile]] * r),
+      gamma = c(0, 0, 0, 2, 1, 1, 0, matched_gamma[[profile]]),
+      oracle = c(FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, TRUE, FALSE),
+      mass = c(NA, NA, oracle_mass, NA, NA, NA, matched_mass[[profile]], NA)
+    )
+    prefix <- if (shape == "Gaussian") profile else paste0("skewed_", profile)
+    for (separation in separation_grid) {
+      for (rep in 1:n_reps) {
+        for (chain in 1:n_chains) {
+          key <- sprintf("%s_s%.2f_rep%02d", prefix, separation, rep)
+          design <- rbind(design, data.frame(shape = shape, profile = profile, separation = separation,
+                                             rep = rep, chain = chain, data_key = key, locations = "GE",
+                                             priors))
+          if (shape == "Gaussian") {
+            ablation <- priors[priors$prior %in% ablation_priors, ]
+            design <- rbind(design, data.frame(shape = shape, profile = profile, separation = separation,
+                                               rep = rep, chain = chain, data_key = key, locations = "iid",
+                                               ablation))
+          }
+        }
+      }
+    }
+  }
+}
+# file names of the Gaussian chains as in the previous version, so they are reused
+prior_id <- gsub("[^A-Za-z0-9.]", "", design$prior)
+design$file <- file.path(fits_dir, sprintf("%s_s%.2f_rep%02d_chain%d_%s_%s.rds",
+                                           sub("_s[0-9.]+_rep[0-9]+$", "", design$data_key),
+                                           design$separation, design$rep, design$chain,
+                                           prior_id, design$locations))
+# steep profile (larger N) first, for load balancing
+set.seed(1)
+design <- design[order(design$profile != "steep", sample(nrow(design))), ]
+rownames(design) <- NULL
+saveRDS(design, file.path(results_dir, "design.rds"))
+table(design$prior, paste(design$shape, design$locations))
+cat(nrow(design), "chains in total,", sum(file.exists(design$file)), "already done\n")
+```
+
+# Runs
+
+```{r runs}
+run_chain <- function(i) {
+  job <- design[i, ]
+  if (file.exists(job$file)) return("skipped")
+  data <- datasets[[job$data_key]]
+  y <- scale(data$y)
+  N <- nrow(y)
+  alpha <- if (job$oracle) 1 + job$mass * M * data$profile else job$a
+  hyperparams <- jd_hyperparameters(D = D, alpha = alpha, gamma = job$gamma, zeta = zeta,
+                                    repulsive_locations = job$locations == "GE")
+
+  # random allocation start (every component non-empty); the same for every prior
+  # on a dataset and chain
+  chain_seed <- 1000 * job$rep + job$chain
+  set.seed(chain_seed)
+  z <- sample(rep(1:M, length.out = N))
+  mu <- matrix(NA_real_, D, M)
+  Sigma <- array(NA_real_, dim = c(D, D, M))
+  for (m in 1:M) {
+    mu[, m] <- colMeans(y[z == m, , drop = FALSE])
+    Sigma[, , m] <- stats::cov(y[z == m, , drop = FALSE]) + 1e-6 * diag(D)
+  }
+  w <- rgamma(M, 1)
+  start <- list(z = z, w = w / sum(w), mu = mu, Sigma = Sigma)
+
+  options <- jd_repulsive_options(weights_method = "dirichlet",
+                                  weights_n_rep = if (job$gamma > 0) weights_n_rep else 1)
+  runtime <- system.time(
+    fit <- jd_mix(y, hyperparams, start, fixed_M = TRUE,
+                  repulsive_options = options, n_save = n_save, n_burn = n_burn,
+                  seed = chain_seed, store_params = TRUE)
+  )[["elapsed"]]
+
+  # per draw: sorted sizes, W1 to the true sorted profile, ARI
+  true_sizes <- data$true_sizes
+  true_sorted <- sort(true_sizes, decreasing = TRUE) / N
+  profile_sorted <- sort(data$profile, decreasing = TRUE)
+  pairs <- function(x) sum(x * (x - 1) / 2)
+  sorted_sizes <- matrix(NA_integer_, n_save, M)
+  sorted_weights <- matrix(NA_real_, n_save, M)
+  ari <- numeric(n_save)
+  for (s in 1:n_save) {
+    sorted_sizes[s, ] <- sort(tabulate(fit$z[s, ], M), decreasing = TRUE)
+    sorted_weights[s, ] <- sort(fit$w[[s]], decreasing = TRUE)
+    tab <- unclass(table(factor(data$true_z, 1:M), factor(fit$z[s, ], 1:M)))
+    expected <- pairs(rowSums(tab)) * pairs(colSums(tab)) / pairs(N)
+    ari[s] <- (pairs(tab) - expected) / ((pairs(rowSums(tab)) + pairs(colSums(tab))) / 2 - expected)
+  }
+  w1 <- rowMeans(abs(sweep(sorted_sizes / N, 2, true_sorted)))
+  w1_weights <- rowMeans(abs(sweep(sorted_weights, 2, profile_sorted)))
+  keep <- round(seq(1, n_save, length.out = n_keep))
+
+  result <- list(
+    job = job, N = N,
+    w1_mean = mean(w1), w1_weights_mean = mean(w1_weights), ari_mean = mean(ari),
+    acceptance_weights = fit$acceptance$weights,
+    acceptance_mu = mean(fit$acceptance$mu),
+    runtime = runtime,
+    sorted_sizes = sorted_sizes[keep, , drop = FALSE]
+  )
+  saveRDS(result, job$file)
+  "done"
+}
+
+status <- mclapply(seq_len(nrow(design)), function(i) {
+  tryCatch(run_chain(i), error = function(e) paste("error:", conditionMessage(e)))
+}, mc.cores = n_cores, mc.preschedule = FALSE)
+status <- unlist(status)
+table(ifelse(grepl("^error", status), "error", status))
+unique(status[grepl("^error", status)])
+```
+
+# Summary
+
+```{r summary}
+summary_table <- NULL
+for (i in which(file.exists(design$file))) {
+  result <- readRDS(design$file[i])
+  job <- design[i, ]       # the current design's columns (older chains lack `shape`)
+  job$file <- NULL
+  summary_table <- rbind(summary_table, data.frame(
+    job, N = result$N, w1_mean = result$w1_mean, w1_weights_mean = result$w1_weights_mean,
+    ari_mean = result$ari_mean, acceptance_weights = result$acceptance_weights,
+    acceptance_mu = result$acceptance_mu, runtime = result$runtime))
+}
+saveRDS(summary_table, file.path(results_dir, "summary.rds"))
+cat(nrow(summary_table), "out of", nrow(design), "chains finished;",
+    round(sum(summary_table$runtime) / 3600, 1), "core hours\n")
+```
+
+## Do the two chains agree?
+
+Absolute difference in $W_1$ between the two chains of a dataset, relative to
+their mean.
+
+```{r chains}
+keys <- c("shape", "profile", "separation", "rep", "prior", "locations")
+chain_1 <- summary_table[summary_table$chain == 1, c(keys, "w1_mean")]
+chain_2 <- summary_table[summary_table$chain == 2, c(keys, "w1_mean")]
+chains <- merge(chain_1, chain_2, by = keys, suffixes = c("_1", "_2"))
+chains$relative_difference <- abs(chains$w1_mean_1 - chains$w1_mean_2) / ((chains$w1_mean_1 + chains$w1_mean_2) / 2)
+aggregate(relative_difference ~ prior + shape + locations, data = chains,
+          FUN = function(x) round(c(median = median(x), q90 = unname(quantile(x, 0.9)), max = max(x)), 3))
+```
+
+## Weights acceptance (JDirs)
+
+Share of iterations in which the weights moved.
+
+```{r acceptance}
+aggregate(acceptance_weights ~ prior + profile + shape, data = summary_table[summary_table$gamma > 0, ],
+          FUN = function(x) round(c(min = min(x), median = median(x)), 2))
+```

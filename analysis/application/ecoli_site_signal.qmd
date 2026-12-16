@@ -1,0 +1,654 @@
+---
+title: "Section 6.5: E. coli, site x signal, D = `r params$dims`"
+format:
+  html:
+    embed-resources: true
+    toc: true
+params:
+  dims: 2
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+All 336 proteins of the E. coli data, grouped by site and by whether the
+protein has an N-terminal signal sequence: cytoplasm cp (143), inner membrane
+without a signal sequence im (77), periplasm pp (52), inner membrane with a
+signal sequence im_signal = imU + imS + imL (39), outer membrane om_all = om +
+omL (25). The parameter `dims` picks the variables, all standardised:
+
+- **dims = 2**: mcg and alm1. The outer membrane lies on top of the periplasm,
+  so $W_1$ is computed twice, against the five groups and against four groups
+  with om_all absorbed into pp (cp 143, im 77, pp + om_all 77, im_signal 39).
+- **dims = 3**: mcg, aac and alm1; $W_1$ against the five groups only.
+
+Priors: Dir(0.1), Dir(1), Dir(3), Dir(5), Dir(10); elicited JDir(1 + gamma r, gamma, r) with
+r = 2 and 8 and gamma = 1, 2, 3, 5, 10; JDir(1 + gamma r*, gamma, r*) with
+gamma = 1, 2, 3, 5, 10 on the five-group profile. JDir(3, 1, 2) is compared with Dir(3), every other
+JDir with Dir(1). Two asymmetric Dirichlet priors on the true profile are run
+with M = 5 fixed (report only, shown in `ecoli_site_signal_figures.qmd`).
+Priors with gamma >= 5 use the bump sampler for the
+weights (3 steps per iteration) and chains of 20,000 burn-in and 20,000 saved
+iterations; the gamma = 3 priors are rerun with the bump sampler as a
+cross-check. $M - 1 \sim \text{Poisson}(4)$, so that $E(M) = 5$, and $r^\ast$ is
+taken from the five groups. Chains are saved
+in `analysis/application/results/ecoli_site_signal[_D3]/fits/`, figures in
+`.../figures/` (nothing goes into the Overleaf folder).
+
+```{r setup}
+library(parallel)
+library(ggplot2)
+library(dplyr)
+
+pkg_root <- rprojroot::find_package_root_file()
+devtools::load_all(pkg_root, quiet = TRUE)
+
+dims <- params$dims
+pilot <- FALSE                  # TRUE: chains 1 and 6 at zeta = 1 only (reused by the full run)
+
+app_dir <- file.path(pkg_root, "analysis", "application")
+results_dir <- file.path(app_dir, "results", if (dims == 2) "ecoli_site_signal" else "ecoli_site_signal_D3")
+fits_dir <- file.path(results_dir, "fits")
+figures_dir <- file.path(results_dir, "figures")
+dir.create(fits_dir, recursive = TRUE, showWarnings = FALSE)
+dir.create(figures_dir, recursive = TRUE, showWarnings = FALSE)
+
+sites <- c("cp", "im", "pp", "im_signal", "om_all")      # largest to smallest
+variables <- if (dims == 2) c("mcg", "alm1") else c("mcg", "aac", "alm1")
+absorb_om <- dims == 2          # second W1 with om_all absorbed into pp
+zeta_values <- c(0.1, 0.5, 1)
+n_chains <- 10
+n_burn <- 10000
+n_save <- 10000
+bump_gamma <- 5                 # gamma >= 5: bump sampler for the weights, longer chains
+n_burn_long <- 20000
+n_save_long <- 20000
+bump_n_rep <- 3                 # bump MH steps for the weights per iteration
+check_gamma <- 3                # cross-check: the gamma = 3 priors rerun with the bump sampler
+asymmetric_mass_low <- 10       # asymmetric Dir on the true profile (M = 5 fixed): alpha = 1 + mass * 5 * w_true
+matched_a <- 5                  # the concentrated asymmetric Dir has the spread of JDir(5, 2, 2)
+matched_gamma <- 2
+n_keep <- 1000                  # thinned sorted-size draws and M_a traces stored per chain
+weights_n_rep <- 10             # Dirichlet-proposal MH steps for the weights per iteration (gamma > 0)
+M_n_rep <- 20                   # birth-death attempts per iteration
+n_prior <- 20000                # prior draws for the priors figure
+max_rank <- 6                   # ranks shown in the sorted-size figure
+n_cores <- detectCores() - 2
+
+site_colours <- setNames(c("#E69F00", "#1B9E9E", "#7B3FA0", "#D55E00", "#56B4E9"), sites)
+zeta_levels <- paste("zeta =", zeta_values)
+zeta_colours <- setNames(c("#c6dbef", "#6baed6", "#08519c"), zeta_levels)
+theme_set(theme_minimal(base_size = 10))
+```
+
+```{r data}
+ecoli <- read.csv(file.path(app_dir, "data", "ecoli_full.csv"))
+group_of_label <- c(cp = "cp", im = "im", imU = "im_signal", imS = "im_signal", imL = "im_signal",
+                    pp = "pp", om = "om_all", omL = "om_all")
+ecoli$group <- unname(group_of_label[ecoli$site])
+y <- scale(as.matrix(ecoli[, variables]))
+true_z <- match(ecoli$group, sites)
+N <- nrow(y)
+D <- ncol(y)
+M_true <- length(sites)
+poisson_rate <- M_true - 1      # M - 1 ~ Poisson(4), E(M) = 5
+true_counts <- tabulate(true_z, M_true)
+true_sorted <- sort(true_counts, decreasing = TRUE) / N
+
+# reference with the outer membrane absorbed into the periplasm (4 groups)
+absorbed_z <- true_z
+absorbed_z[ecoli$group == "om_all"] <- match("pp", sites)
+absorbed_counts <- tabulate(absorbed_z, M_true)
+absorbed_counts <- absorbed_counts[absorbed_counts > 0]
+M_absorbed <- length(absorbed_counts)
+absorbed_sorted <- sort(absorbed_counts, decreasing = TRUE) / N
+
+knitr::kable(data.frame(group = sites, n = true_counts, share = round(true_counts / N, 3)),
+             caption = paste("N =", N, "; absorbed reference:",
+                             paste(sprintf("%.2f", absorbed_sorted), collapse = " / ")))
+```
+
+```{r priors}
+# modal profile of the JDir kernel r sum log w + 2 sum log|w_l - w_m| (depends on r only)
+jdir_modal_profile <- function(r, M) {
+  negative_log_kernel <- function(par) {
+    w <- exp(c(par, 0))
+    w <- w / sum(w)
+    -(r * sum(log(w)) + 2 * sum(log(as.numeric(dist(w)))))
+  }
+  optimum <- optim(log(M:2), negative_log_kernel, method = "BFGS",
+                   control = list(maxit = 10000, reltol = 1e-14))
+  w <- exp(c(optimum$par, 0))
+  sort(w / sum(w), decreasing = TRUE)
+}
+
+# r*: modal profile at M = 5 closest to the five-group sorted sizes in W1, rounded to 0.5
+r_grid <- seq(0.5, 20, by = 0.05)
+r_distance <- numeric(length(r_grid))
+for (i in seq_along(r_grid)) {
+  r_distance[i] <- mean(abs(jdir_modal_profile(r_grid[i], M_true) - true_sorted))
+}
+r_star_exact <- r_grid[which.min(r_distance)]
+r_star <- round(2 * r_star_exact) / 2
+cat("r* =", r_star_exact, "on the grid, used:", r_star, "\n")
+
+priors <- data.frame(
+  a = c(0.1, 1, 3, 5, 10, 3, 9, 5, 17, 7, 25, 11, 41, 21, 81,
+        1 + r_star, 1 + 2 * r_star, 1 + 3 * r_star, 1 + 5 * r_star, 1 + 10 * r_star),
+  gamma = c(0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 5, 5, 10, 10, 1, 2, 3, 5, 10),
+  role = c(rep("Dirichlet", 5), rep("elicited", 10), rep("true profile", 5))
+)
+priors$r <- ifelse(priors$gamma > 0, (priors$a - 1) / priors$gamma, NA)
+priors$prior <- ifelse(priors$gamma == 0, sprintf("Dir(%g)", priors$a),
+                       sprintf("JDir(%g, %g, %g)", priors$a, priors$gamma, priors$r))
+priors$reference <- c(rep(NA, 5), "Dir(3)", rep("Dir(1)", 14))
+prior_levels <- priors$prior
+priors$modal_profile <- "equal weights"
+for (i in which(priors$gamma > 0)) {
+  priors$modal_profile[i] <- paste(sprintf("%.2f", jdir_modal_profile(priors$r[i], M_true)), collapse = " / ")
+}
+knitr::kable(priors[, c("prior", "role", "reference", "modal_profile")], row.names = FALSE,
+             caption = paste("Truth:", paste(sprintf("%.2f", true_sorted), collapse = " / ")))
+```
+
+Asymmetric Dirichlet priors on the true profile, run with $M = 5$ fixed (report
+only): $\alpha_k = 1 + \text{mass} \cdot 5\, w_{(k)}$, each $\alpha_k$ tied to
+component $k$. The less concentrated one has mass 10 (as in Section 6.3), the
+more concentrated one the mass whose total sd of the sorted weights equals that
+of JDir(5, 2, 2).
+
+```{r asymmetric}
+# total sd of the sorted weights of JDir(5, 2, 2)
+set.seed(2)
+jdir_draws <- rjdir(n_prior, M_true, matched_a, matched_gamma)
+jdir_sorted <- t(apply(jdir_draws, 1, sort, decreasing = TRUE))
+jdir_spread <- sqrt(sum(apply(jdir_sorted, 2, var)))
+
+# the same for the asymmetric Dirichlet on a grid of masses
+n_grid_draws <- 5000
+mass_grid <- seq(10, 300, by = 1)
+mass_spread <- numeric(length(mass_grid))
+for (i in seq_along(mass_grid)) {
+  alpha <- 1 + mass_grid[i] * M_true * true_sorted
+  gamma_draws <- matrix(rgamma(n_grid_draws * M_true, shape = rep(alpha, each = n_grid_draws)),
+                        n_grid_draws, M_true)
+  dir_sorted <- t(apply(gamma_draws / rowSums(gamma_draws), 1, sort, decreasing = TRUE))
+  mass_spread[i] <- sqrt(sum(apply(dir_sorted, 2, var)))
+}
+asymmetric_mass_high <- mass_grid[which.min(abs(mass_spread - jdir_spread))]
+
+asymmetric <- data.frame(mass = c(asymmetric_mass_low, asymmetric_mass_high))
+asymmetric$prior <- NA
+asymmetric$mean_alpha <- NA
+for (k in 1:nrow(asymmetric)) {
+  alpha <- 1 + asymmetric$mass[k] * M_true * true_sorted
+  asymmetric$prior[k] <- sprintf("Dir(%s)", paste(sprintf("%.3g", alpha), collapse = ", "))
+  asymmetric$mean_alpha[k] <- mean(alpha)
+}
+asymmetric$spread <- mass_spread[match(asymmetric$mass, mass_grid)]
+knitr::kable(asymmetric[, c("prior", "mass", "spread")], digits = 3,
+             caption = paste("total sd of the sorted weights of JDir(5, 2, 2):", round(jdir_spread, 3)))
+```
+
+```{r design}
+design <- NULL
+for (zeta in zeta_values) {
+  for (chain in 1:n_chains) {
+    design <- rbind(design, data.frame(priors[, c("prior", "a", "gamma", "reference")],
+                                       zeta = zeta, chain = chain,
+                                       start_clusters = if (chain <= n_chains / 2) 1 else 10))
+  }
+}
+design$weights_method <- ifelse(design$gamma >= bump_gamma, "bump", "dirichlet")
+design$n_burn <- ifelse(design$gamma >= bump_gamma, n_burn_long, n_burn)
+design$n_save <- ifelse(design$gamma >= bump_gamma, n_save_long, n_save)
+design$check <- FALSE
+design$mass <- NA
+design$fixed_M <- FALSE
+# cross-check: the gamma = 3 priors again with the bump sampler, same length, starts and seeds
+check_design <- design[design$gamma == check_gamma, ]
+check_design$weights_method <- "bump"
+check_design$check <- TRUE
+design <- rbind(design, check_design)
+# asymmetric Dirichlet on the true profile, M = 5 fixed (report only): every chain starts
+# from a random allocation to 5 clusters, with the chain's seed
+for (k in 1:nrow(asymmetric)) {
+  for (zeta in zeta_values) {
+    for (chain in 1:n_chains) {
+      design <- rbind(design, data.frame(prior = asymmetric$prior[k], a = asymmetric$mean_alpha[k], gamma = 0,
+                                         reference = "Dir(1)", zeta = zeta, chain = chain,
+                                         start_clusters = M_true, weights_method = "dirichlet",
+                                         n_burn = n_burn, n_save = n_save, check = FALSE,
+                                         mass = asymmetric$mass[k], fixed_M = TRUE))
+    }
+  }
+}
+prior_id <- gsub("[() ]", "", gsub(", ", "_", design$prior))
+design$file <- file.path(fits_dir, sprintf("%s_zeta%.1f_chain%02d%s.rds", prior_id, design$zeta, design$chain,
+                                           ifelse(design$check, "_bump", "")))
+n_full <- nrow(design)
+if (pilot) {
+  design <- design[design$zeta == 1 & design$chain %in% c(1, n_chains / 2 + 1), ]
+}
+# long chains and large a first (slowest), for load balancing
+design <- design[order(-design$n_save, -design$a), ]
+rownames(design) <- NULL
+saveRDS(design, file.path(results_dir, if (pilot) "design_pilot.rds" else "design.rds"))
+cat(nrow(design), "chains in this run,", sum(file.exists(design$file)), "already done;",
+    n_full, "chains in the full design\n")
+```
+
+```{r runs}
+run_chain <- function(i) {
+  job <- design[i, ]
+  if (file.exists(job$file)) return("skipped")
+  if (job$fixed_M) {
+    alpha <- 1 + job$mass * M_true * true_sorted       # alpha_k tied to component k
+    hyperparams <- jd_hyperparameters(D = D, alpha = alpha, gamma = job$gamma, zeta = job$zeta,
+                                      repulsive_locations = TRUE)
+  } else {
+    hyperparams <- jd_hyperparameters(D = D, alpha = job$a, gamma = job$gamma, zeta = job$zeta,
+                                      lambda = poisson_rate, repulsive_locations = TRUE)
+  }
+
+  # random allocation start on start_clusters components (every one non-empty);
+  # the same for every prior and zeta on a chain
+  M_start <- job$start_clusters
+  chain_seed <- 1000 + job$chain
+  set.seed(chain_seed)
+  z <- sample(rep(1:M_start, length.out = N))
+  mu <- matrix(NA_real_, D, M_start)
+  Sigma <- array(NA_real_, dim = c(D, D, M_start))
+  for (m in 1:M_start) {
+    mu[, m] <- colMeans(y[z == m, , drop = FALSE])
+    Sigma[, , m] <- stats::cov(y[z == m, , drop = FALSE]) + 1e-6 * diag(D)
+  }
+  w <- rgamma(M_start, 1)
+  start <- list(z = z, w = w / sum(w), mu = mu, Sigma = Sigma)
+
+  # birth-death: partially marginal move for a > 1, conditional move otherwise
+  # weights: Dirichlet-proposal step, or the bump step for gamma >= 5 (and the cross-check)
+  options <- jd_repulsive_options(weights_method = job$weights_method,
+                                  weights_n_rep = if (job$gamma == 0) 1
+                                                  else if (job$weights_method == "bump") bump_n_rep
+                                                  else weights_n_rep,
+                                  M_method = if (job$a > 1) "marginal" else "empty",
+                                  M_n_rep = M_n_rep)
+  runtime <- system.time(
+    fit <- jd_mix(y, hyperparams, start, fixed_M = job$fixed_M,
+                  repulsive_options = options, n_save = job$n_save, n_burn = job$n_burn,
+                  seed = chain_seed, store_params = FALSE)
+  )[["elapsed"]]
+
+  # per draw: sorted sizes, W1 to the five-group profile and to the absorbed
+  # four-group profile (both padded with zeros to max(M_a, number of groups),
+  # divided by the number of groups), ARI against the five groups
+  pairs <- function(x) sum(x * (x - 1) / 2)
+  max_components <- max(fit$z)
+  sorted_sizes <- matrix(0L, job$n_save, max_components)
+  w1 <- numeric(job$n_save)
+  w1_absorbed <- numeric(job$n_save)
+  ari <- numeric(job$n_save)
+  for (s in 1:job$n_save) {
+    sizes <- sort(tabulate(fit$z[s, ], max_components), decreasing = TRUE)
+    sorted_sizes[s, ] <- sizes
+    K <- max(sum(sizes > 0), M_true)
+    estimate <- c(sizes, rep(0, K))[1:K] / N
+    truth <- c(true_sorted, rep(0, K))[1:K]
+    w1[s] <- sum(abs(estimate - truth)) / M_true
+    K <- max(sum(sizes > 0), M_absorbed)
+    estimate <- c(sizes, rep(0, K))[1:K] / N
+    truth <- c(absorbed_sorted, rep(0, K))[1:K]
+    w1_absorbed[s] <- sum(abs(estimate - truth)) / M_absorbed
+    tab <- unclass(table(true_z, fit$z[s, ]))
+    expected <- pairs(rowSums(tab)) * pairs(colSums(tab)) / pairs(N)
+    ari[s] <- (pairs(tab) - expected) / ((pairs(rowSums(tab)) + pairs(colSums(tab))) / 2 - expected)
+  }
+  keep <- round(seq(1, job$n_save, length.out = n_keep))
+
+  result <- list(
+    job = job, N = N,
+    w1_mean = mean(w1), w1_absorbed_mean = mean(w1_absorbed), ari_mean = mean(ari),
+    M_draws = if (is.null(fit$M)) rep(M_true, job$n_save) else fit$M,
+    M_a_draws = if (is.null(fit$M_a)) apply(fit$z, 1, function(z) length(unique(z))) else fit$M_a,
+    acceptance = fit$acceptance,
+    runtime = runtime,
+    sorted_sizes = sorted_sizes[keep, , drop = FALSE]
+  )
+  saveRDS(result, job$file)
+  "done"
+}
+
+status <- mclapply(seq_len(nrow(design)), function(i) {
+  tryCatch(run_chain(i), error = function(e) paste("error:", conditionMessage(e)))
+}, mc.cores = n_cores, mc.preschedule = FALSE)
+status <- unlist(status)
+table(ifelse(grepl("^error", status), "error", status))
+unique(status[grepl("^error", status)])
+```
+
+```{r read}
+chain_rows <- list()
+count_rows <- list()
+size_rows <- list()
+trace_rows <- list()
+check_rows <- list()
+for (i in seq_len(nrow(design))) {
+  job <- design[i, ]
+  if (!file.exists(job$file)) next
+  result <- tryCatch(readRDS(job$file), error = function(e) NULL)   # a file still being written
+  if (is.null(result)) next
+  M_a <- result$M_a_draws
+  if (job$fixed_M) next          # asymmetric Dirichlet chains only enter ecoli_site_signal_figures.qmd
+  if (job$check) {               # cross-check chains only enter the cross-check section
+    check_rows[[length(check_rows) + 1]] <- data.frame(prior = job$prior, zeta = job$zeta, chain = job$chain,
+                                                       w1_bump = result$w1_mean, M_a_mean_bump = mean(M_a))
+    next
+  }
+  keys <- data.frame(prior = job$prior, a = job$a, gamma = job$gamma, reference = job$reference,
+                     zeta = job$zeta, chain = job$chain, start = paste("start on", job$start_clusters))
+  chain_rows[[length(chain_rows) + 1]] <- data.frame(
+    keys, w1 = result$w1_mean, w1_absorbed = result$w1_absorbed_mean, ari = result$ari_mean,
+    M_mean = mean(result$M_draws), M_a_mean = mean(M_a), p_M_a_true = mean(M_a == M_true),
+    runtime = result$runtime)
+  for (variable in c("M", "M_a")) {
+    draws <- if (variable == "M") result$M_draws else M_a
+    counts <- table(draws)
+    count_rows[[length(count_rows) + 1]] <- data.frame(
+      keys, variable = variable, value = as.integer(names(counts)), share = as.vector(counts) / length(draws))
+  }
+  proportions <- result$sorted_sizes / result$N
+  for (k in 1:max_rank) {
+    value <- if (k <= ncol(proportions)) proportions[, k] else rep(0, nrow(proportions))
+    size_rows[[length(size_rows) + 1]] <- data.frame(keys, rank = k, value = value)
+  }
+  keep <- round(seq(1, length(M_a), length.out = n_keep))
+  trace_rows[[length(trace_rows) + 1]] <- data.frame(keys, iteration = keep, M_a = M_a[keep])
+}
+chain_table <- do.call(rbind, chain_rows)
+count_table <- do.call(rbind, count_rows)
+size_table <- do.call(rbind, size_rows)
+trace_table <- do.call(rbind, trace_rows)
+
+add_labels <- function(df) {
+  df$prior <- factor(df$prior, levels = prior_levels)
+  df$zeta_label <- factor(paste("zeta =", df$zeta), levels = zeta_levels)
+  df
+}
+chain_table <- add_labels(chain_table)
+count_table <- add_labels(count_table)
+size_table <- add_labels(size_table)
+trace_table <- add_labels(trace_table)
+
+# like with like, matched by chain: each JDir against its reference Dirichlet
+reference_table <- chain_table[chain_table$gamma == 0, c("prior", "zeta", "chain", "w1", "w1_absorbed", "ari")]
+names(reference_table) <- c("reference", "zeta", "chain", "w1_ref", "w1_absorbed_ref", "ari_ref")
+paired <- merge(chain_table[chain_table$gamma > 0, ], reference_table, by = c("reference", "zeta", "chain"))
+paired$comparison <- factor(paste(paired$prior, "vs", paired$reference),
+                            levels = paste(priors$prior, "vs", priors$reference)[priors$gamma > 0])
+paired$relative <- 100 * (paired$w1_ref - paired$w1) / paired$w1_ref                  # above 0: JDir better
+paired$relative_absorbed <- 100 * (paired$w1_absorbed_ref - paired$w1_absorbed) / paired$w1_absorbed_ref
+
+cat(nrow(chain_table), "out of", nrow(design), "chains finished;",
+    round(sum(chain_table$runtime) / 3600, 1), "core hours\n")
+```
+
+# Fig. 1: the data
+
+```{r fig-data}
+#| fig-width: 12
+#| fig-height: 4
+variable_pairs <- combn(variables, 2, simplify = FALSE)
+data_rows <- list()
+for (pair in variable_pairs) {
+  data_rows[[length(data_rows) + 1]] <- data.frame(
+    x = y[, pair[1]], y = y[, pair[2]], panel = paste(pair[2], "vs", pair[1]),
+    group = factor(ecoli$group, levels = sites))
+}
+data_df <- do.call(rbind, data_rows)
+group_labels <- paste0(sites, " (", true_counts, ")")
+p <- ggplot(data_df, aes(x, y, colour = group)) +
+  geom_point(size = 1.2, alpha = 0.8) +
+  scale_colour_manual(values = site_colours, labels = group_labels) +
+  facet_wrap(~ panel, nrow = 1) +
+  labs(x = NULL, y = NULL, colour = NULL) +
+  theme(legend.position = "right")
+ggsave(file.path(figures_dir, "fig65_data.pdf"), p, width = 4 * length(variable_pairs) + 1.5, height = 4,
+       device = cairo_pdf)
+p
+```
+
+# Fig. 2: the priors at M = 5
+
+Prior of each sorted weight (`r format(n_prior, big.mark = ",")` draws). Black
+points: modal profile of the JDir; dashed segments: sizes of the five groups.
+
+```{r fig-priors}
+#| fig-width: 12
+#| fig-height: 6.5
+violin_rows <- list()
+mode_rows <- list()
+set.seed(1)
+for (i in seq_len(nrow(priors))) {
+  draws <- rjdir(n_prior, M_true, priors$a[i], priors$gamma[i])
+  sorted_draws <- t(apply(draws, 1, sort, decreasing = TRUE))
+  violin_rows[[i]] <- data.frame(prior = priors$prior[i], rank = rep(1:M_true, each = n_prior),
+                                 value = as.vector(sorted_draws))
+  if (priors$gamma[i] > 0) {
+    mode_rows[[length(mode_rows) + 1]] <- data.frame(prior = priors$prior[i], rank = 1:M_true,
+                                                     value = jdir_modal_profile(priors$r[i], M_true))
+  }
+}
+violin_df <- do.call(rbind, violin_rows)
+mode_df <- do.call(rbind, mode_rows)
+violin_df$prior <- factor(violin_df$prior, levels = prior_levels)
+mode_df$prior <- factor(mode_df$prior, levels = prior_levels)
+truth_df <- data.frame(rank = 1:M_true, value = true_sorted)
+p <- ggplot(violin_df, aes(rank, value)) +
+  geom_violin(aes(group = rank), fill = "grey80", colour = "grey50", linewidth = 0.2, scale = "width") +
+  geom_segment(data = truth_df, aes(x = rank - 0.4, xend = rank + 0.4, y = value, yend = value),
+               linetype = "dashed", colour = "red", linewidth = 0.4) +
+  geom_point(data = mode_df, size = 1.5) +
+  scale_x_continuous(breaks = 1:M_true) +
+  facet_wrap(~ prior, nrow = 2) +
+  labs(x = "rank of the weight (1 = largest)", y = "weight")
+ggsave(file.path(figures_dir, "fig65_priors.pdf"), p, width = 12, height = 6.5, device = cairo_pdf)
+p
+```
+
+# Fig. 3: $W_1$ per chain
+
+Posterior mean of $W_1$ (five groups) for each of the 10 chains.
+
+```{r fig-w1}
+#| fig-width: 13
+#| fig-height: 4.5
+p <- ggplot(chain_table, aes(prior, w1, fill = zeta_label)) +
+  geom_boxplot(outlier.shape = NA, linewidth = 0.25, position = position_dodge(0.85), width = 0.8) +
+  geom_point(position = position_jitterdodge(jitter.width = 0.15, dodge.width = 0.85), size = 0.6) +
+  scale_fill_manual(values = zeta_colours) +
+  labs(x = NULL, y = expression("posterior mean" ~ W[1]), fill = NULL) +
+  theme(legend.position = "bottom", axis.text.x = element_text(angle = 30, hjust = 1))
+ggsave(file.path(figures_dir, "fig65_w1.pdf"), p, width = 13, height = 4.5, device = cairo_pdf)
+p
+```
+
+# Fig. 4: relative reduction of $W_1$, like with like
+
+$100\,(W_1^{\text{Dir}} - W_1^{\text{JDir}}) / W_1^{\text{Dir}}$ per chain,
+against the chain of the reference Dirichlet with the same start and seed,
+axis cut at $-100\%$. Above 0: the JDir is better. $W_1$ against the five
+groups.
+
+```{r fig-reduction-relative}
+#| fig-width: 13
+#| fig-height: 4.5
+p <- ggplot(paired, aes(comparison, relative, fill = zeta_label)) +
+  geom_hline(yintercept = 0, colour = "grey40") +
+  geom_boxplot(outlier.size = 0.4, linewidth = 0.25, position = position_dodge(0.85), width = 0.8) +
+  scale_fill_manual(values = zeta_colours) +
+  coord_cartesian(ylim = c(-100, 100)) +
+  labs(x = NULL, y = expression("relative" ~ W[1] ~ "reduction vs the Dirichlet (%)"), fill = NULL) +
+  theme(legend.position = "bottom")
+ggsave(file.path(figures_dir, "fig65_reduction_relative.pdf"), p, width = 13, height = 4.5, device = cairo_pdf)
+p
+```
+
+```{r fig-reduction-absorbed, eval = absorb_om, include = absorb_om}
+#| fig-width: 13
+#| fig-height: 4.5
+# same, W1 against the four groups with the outer membrane absorbed into the periplasm
+p <- ggplot(paired, aes(comparison, relative_absorbed, fill = zeta_label)) +
+  geom_hline(yintercept = 0, colour = "grey40") +
+  geom_boxplot(outlier.size = 0.4, linewidth = 0.25, position = position_dodge(0.85), width = 0.8) +
+  scale_fill_manual(values = zeta_colours) +
+  coord_cartesian(ylim = c(-100, 100)) +
+  labs(x = NULL, y = expression("relative" ~ W[1] ~ "reduction vs the Dirichlet (%), om absorbed into pp"),
+       fill = NULL) +
+  theme(legend.position = "bottom")
+ggsave(file.path(figures_dir, "fig65_reduction_relative_absorbed.pdf"), p, width = 13, height = 4.5,
+       device = cairo_pdf)
+p
+```
+
+# Fig. 5: posterior of $M$ and $M_a$
+
+Share of draws at each value, pooled over the 10 chains; grey: $M$, black:
+$M_a$; red: number of groups.
+
+```{r fig-M}
+#| fig-width: 34
+#| fig-height: 6
+M_df <- count_table |>
+  group_by(prior, zeta_label, variable) |>
+  mutate(n_chains = n_distinct(chain)) |>
+  group_by(prior, zeta_label, variable, value) |>
+  summarise(share = sum(share / n_chains), .groups = "drop")
+p <- ggplot(M_df, aes(value, share, fill = variable)) +
+  geom_col(position = position_dodge(0.8), width = 0.75) +
+  geom_vline(xintercept = M_true, colour = "red", linetype = "dashed", linewidth = 0.3) +
+  scale_fill_manual(values = c(M = "grey65", M_a = "black")) +
+  scale_x_continuous(breaks = function(limits) seq(1, ceiling(limits[2]))) +
+  facet_grid(zeta_label ~ prior) +
+  labs(x = "number of components", y = "share of draws", fill = NULL) +
+  theme(legend.position = "bottom")
+ggsave(file.path(figures_dir, "fig65_M.pdf"), p, width = 34, height = 6, device = cairo_pdf)
+p
+```
+
+# Fig. 6: sorted cluster sizes
+
+Posterior mean and 90% interval of the sorted cluster proportions, pooled over
+the 10 chains; black crosses: sizes of the five groups.
+
+```{r fig-sizes}
+#| fig-width: 14
+#| fig-height: 7
+size_df <- size_table |>
+  group_by(prior, zeta_label, rank) |>
+  summarise(mean = mean(value), lower = quantile(value, 0.05), upper = quantile(value, 0.95),
+            .groups = "drop")
+truth_rank_df <- data.frame(rank = 1:max_rank, value = c(true_sorted, rep(0, max_rank - M_true)))
+p <- ggplot(size_df, aes(rank, mean, colour = zeta_label)) +
+  geom_pointrange(aes(ymin = lower, ymax = upper), position = position_dodge(0.6), size = 0.2) +
+  geom_point(data = truth_rank_df, aes(rank, value), inherit.aes = FALSE, shape = 4, size = 2) +
+  scale_colour_manual(values = zeta_colours) +
+  scale_x_continuous(breaks = 1:max_rank) +
+  facet_wrap(~ prior, nrow = 2) +
+  labs(x = "rank of the cluster (1 = largest)", y = "cluster proportion", colour = NULL) +
+  theme(legend.position = "bottom", panel.grid.minor.x = element_blank())
+ggsave(file.path(figures_dir, "fig65_sizes.pdf"), p, width = 14, height = 7, device = cairo_pdf)
+p
+```
+
+# Convergence
+
+Posterior mean of $M_a$ per chain, by start; red: number of groups.
+
+```{r fig-starts}
+#| fig-width: 13
+#| fig-height: 4.5
+ggplot(chain_table, aes(prior, M_a_mean, colour = start)) +
+  geom_hline(yintercept = M_true, colour = "red", linetype = "dashed", linewidth = 0.3) +
+  geom_point(position = position_jitter(width = 0.15, height = 0), size = 1) +
+  scale_colour_manual(values = c("start on 1" = "black", "start on 10" = "#e6550d")) +
+  facet_wrap(~ zeta_label, nrow = 1) +
+  labs(x = NULL, y = expression("posterior mean of " * M[a]), colour = NULL) +
+  theme(legend.position = "bottom", axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+## Traces of $M_a$
+
+$\zeta = 1$, saved draws after burn-in (thinned to `r n_keep`), one line per
+chain, coloured by start.
+
+```{r fig-traces}
+#| fig-width: 18
+#| fig-height: 10
+trace_df <- trace_table[trace_table$zeta == 1, ]
+p <- ggplot(trace_df, aes(iteration, M_a, colour = start, group = chain)) +
+  geom_step(linewidth = 0.2, alpha = 0.7) +
+  geom_hline(yintercept = M_true, colour = "red", linetype = "dashed", linewidth = 0.3) +
+  scale_colour_manual(values = c("start on 1" = "black", "start on 10" = "#e6550d")) +
+  facet_wrap(~ prior, nrow = 4, scales = "free_x") +
+  labs(x = "iteration", y = expression(M[a]), colour = NULL) +
+  theme(legend.position = "bottom")
+ggsave(file.path(figures_dir, "fig65_traces.pdf"), p, width = 18, height = 10, device = cairo_pdf)
+p
+```
+
+## Cross-check of the weights step at $\gamma = 3$
+
+The two $\gamma = 3$ priors rerun with the bump sampler (same length, starts
+and seeds). Posterior mean $W_1$ per chain, Dirichlet-proposal step against
+bump step; on the diagonal, the two samplers agree.
+
+```{r fig-check}
+#| fig-width: 9
+#| fig-height: 4
+check_table <- do.call(rbind, check_rows)
+if (!is.null(check_table)) {
+  check_table <- merge(check_table, chain_table[, c("prior", "zeta", "chain", "w1", "M_a_mean")],
+                       by = c("prior", "zeta", "chain"))
+  check_table$zeta_label <- factor(paste("zeta =", check_table$zeta), levels = zeta_levels)
+  print(ggplot(check_table, aes(w1, w1_bump, colour = zeta_label)) +
+    geom_abline(slope = 1, intercept = 0, colour = "grey50", linetype = "dashed") +
+    geom_point(size = 1.5) +
+    scale_colour_manual(values = zeta_colours) +
+    facet_wrap(~ prior, nrow = 1) +
+    labs(x = expression(W[1] ~ "(Dirichlet-proposal step)"), y = expression(W[1] ~ "(bump step)"), colour = NULL) +
+    theme(legend.position = "bottom"))
+  knitr::kable(check_table |> group_by(prior, zeta) |>
+                 summarise(w1_dirichlet = mean(w1), w1_bump = mean(w1_bump),
+                           M_a_dirichlet = mean(M_a_mean), M_a_bump = mean(M_a_mean_bump), .groups = "drop"),
+               digits = 3)
+}
+```
+
+## Weights step for gamma >= 2
+
+Acceptance of the weights step, $\zeta = 1$, chain 1.
+
+```{r acceptance}
+acceptance_jobs <- design[design$gamma >= 2 & design$zeta == 1 & design$chain == 1, ]
+for (i in seq_len(nrow(acceptance_jobs))) {
+  job <- acceptance_jobs[i, ]
+  if (!file.exists(job$file)) next
+  acceptance <- readRDS(job$file)$acceptance
+  cat(sprintf("%-16s %-9s weights %.3f   birth %.4f   death %.4f\n", job$prior, job$weights_method,
+              acceptance$weights, acceptance$birth, acceptance$death))
+}
+```
+
+# By $\zeta$
+
+```{r numbers-by-zeta}
+by_zeta <- chain_table |>
+  group_by(prior, zeta) |>
+  summarise(w1 = mean(w1), w1_absorbed = mean(w1_absorbed), M_mean = mean(M_mean),
+            M_a_mean = mean(M_a_mean), p_M_a_true = mean(p_M_a_true), minutes = mean(runtime) / 60,
+            .groups = "drop")
+if (!absorb_om) by_zeta$w1_absorbed <- NULL
+knitr::kable(by_zeta, digits = 3)
+```

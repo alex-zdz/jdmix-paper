@@ -1,0 +1,11 @@
+.Rproj.user/
+.Rhistory
+.RData
+.quarto/
+output/
+overleaf/
+analysis/**/results/
+*.rds
+*_cache/
+*_files/
+*.html
