@@ -27,11 +27,12 @@ Render the qmd files in `analysis/` with Quarto, in the order of their numbers:
 | `3_varM_runs.qmd`, `4_varM_figures.qmd` | Section 6.4 (variable M) |
 | `5_ecoli_runs.qmd`, `6_ecoli_figures.qmd` | Section 6.5 (E. coli) |
 | `7_suppmat_figures.qmd` | Supplementary Material |
+| `8_jdir_figures.qmd` | Figures of the Jacobi–Dirichlet distribution (main text and Supplementary Material; no MCMC) |
 
 The run files are long: they use `parallel::mclapply()` on all but two cores
 (no parallelisation on Windows) and save one file per chain in
 `analysis/results/`, so an interrupted render resumes where it stopped.
-Files 2, 4 and 7 write the figures (PDF) and the numbers quoted in the text to
+Files 2, 4, 7 and 8 write the figures and the numbers quoted in the text to
 `overleaf/paper/`, the folder of the paper's LaTeX source, which is created if
 it does not exist. The figures of Section 6.5 are written to
 `analysis/results/ecoli/`.

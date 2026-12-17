@@ -1,0 +1,421 @@
+---
+title: "Figures of the Jacobi–Dirichlet distribution"
+format:
+  html:
+    embed-resources: true
+    toc: true
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+Draws the figures of the Jacobi–Dirichlet (JD) distribution itself (no data, no
+MCMC) and writes them into `overleaf/paper/figures/jdir/` (nothing is committed):
+
+- `fig_jd_grid.png`: the JD over a grid of $a$ and $\gamma$, with the sorted weights (main text)
+- `fig_jd_simplex.png`: fixed modal profile, increasing $\gamma$ (main text)
+- `fig_fluctuations.pdf`: fluctuations of the frozen spectrum (main text)
+- `fig_gjd_simplex.pdf`: the generalised JD (Supplementary Material)
+- `fig_entropy_limit.pdf`: the limiting entropy (Supplementary Material)
+
+The two density grids are saved as PNG, since a vector file of the fine density
+grid is very large.
+
+```{r setup}
+library(ggplot2)
+library(patchwork)
+
+pkg_root <- rprojroot::find_package_root_file()
+devtools::load_all(pkg_root, quiet = TRUE)
+
+figures_dir <- file.path(pkg_root, "overleaf", "paper", "figures", "jdir")
+dir.create(figures_dir, recursive = TRUE, showWarnings = FALSE)
+
+theme_set(theme_minimal(base_size = 10))
+
+# Zeros of the generalised Laguerre polynomial L_n^(alpha), in increasing order:
+# the eigenvalues of its symmetric tridiagonal Jacobi matrix, with diagonal
+# 2k + alpha + 1 (k = 0, ..., n - 1) and off-diagonal sqrt(k (k + alpha)) (k = 1, ..., n - 1).
+laguerre_zeros <- function(n, alpha) {
+  jacobi <- diag(2 * (0:(n - 1)) + alpha + 1, n)
+  if (n > 1) {
+    for (k in 1:(n - 1)) {
+      jacobi[k, k + 1] <- sqrt(k * (k + alpha))
+      jacobi[k + 1, k] <- sqrt(k * (k + alpha))
+    }
+  }
+  sort(eigen(jacobi, symmetric = TRUE, only.values = TRUE)$values)
+}
+```
+
+# The triangle and the density on it
+
+Shared by the three triangle figures. A point $\omega$ is drawn at
+$x = \omega_2 + \omega_3/2$, $y = \tfrac{\sqrt3}{2}\omega_3$, so $\omega_1$ is
+the bottom left, $\omega_2$ the bottom right and $\omega_3$ the top corner. The
+density is evaluated at the centres of a fine square grid inside the triangle.
+Each panel is scaled by its own maximum (by its 90th percentile when some
+exponent is below 1, where the density is unbounded at the edges).
+
+```{r simplex-setup}
+M <- 3
+to_ternary <- function(w) data.frame(x = w[, 2] + w[, 3] / 2, y = w[, 3] * sqrt(3) / 2)
+
+n_bins <- 200
+bin_width_x <- 1 / n_bins
+bin_width_y <- (sqrt(3) / 2) / n_bins
+grid <- expand.grid(x = ((1:n_bins) - 0.5) * bin_width_x, y = ((1:n_bins) - 0.5) * bin_width_y)
+grid_w3 <- grid$y / (sqrt(3) / 2)
+grid_w2 <- grid$x - grid_w3 / 2
+grid_w1 <- 1 - grid_w2 - grid_w3
+inside <- grid_w1 > 0 & grid_w2 > 0 & grid_w3 > 0
+grid <- grid[inside, ]
+grid_points <- cbind(grid_w1, grid_w2, grid_w3)[inside, ]
+
+# density of the (generalised) JD with exponent vector a_vector at every grid point,
+# scaled to [0, 1] within the panel; the normalising constant cancels
+relative_density <- function(a_vector, gamma) {
+  log_kernel <- (a_vector[1] - 1) * log(grid_points[, 1]) +
+    (a_vector[2] - 1) * log(grid_points[, 2]) +
+    (a_vector[3] - 1) * log(grid_points[, 3])
+  if (gamma > 0) {
+    log_kernel <- log_kernel +
+      2 * gamma * (log(abs(grid_points[, 1] - grid_points[, 2])) +
+                     log(abs(grid_points[, 1] - grid_points[, 3])) +
+                     log(abs(grid_points[, 2] - grid_points[, 3])))
+  }
+  density <- exp(log_kernel - max(log_kernel))
+  scale <- if (min(a_vector) < 1) quantile(density, 0.9) else 1
+  pmin(density / scale, 1)
+}
+
+permutations <- rbind(c(1, 2, 3), c(1, 3, 2), c(2, 1, 3), c(2, 3, 1), c(3, 1, 2), c(3, 2, 1))
+triangle <- data.frame(x = c(0, 1, 0.5, 0), y = c(0, 0, sqrt(3) / 2, 0))
+vertex_df <- data.frame(x = c(-0.05, 1.05, 0.5), y = c(-0.04, -0.04, sqrt(3) / 2 + 0.06),
+                        text = c("omega[1]", "omega[2]", "omega[3]"))
+```
+
+# The JD distribution over a grid of $a$ and $\gamma$
+
+Rows: $a$; columns: $\gamma$ ($\gamma = 0$ is the Dirichlet). Crosses: the
+modes, i.e. the six relabellings of the modal profile, at
+$\omega^\star_j = x_j/\{M(M + r - 1)\}$ with $x_j$ the zeros of
+$L_M^{(r-1)}$ and $r = (a - 1)/\gamma$. For $a = 1$ ($r = 0$) the modes lie on
+the edges; for $a < 1$ the density is unbounded at the edges and there is no
+interior mode; for $\gamma = 0$ and $a > 1$ the mode is the centre.
+Right column: prior draws (`rjdir`) of the sorted weights of each row, one
+violin per rank and $\gamma$; black points: the modal profile.
+
+```{r fig-grid}
+#| fig-width: 9.5
+#| fig-height: 7.6
+a_values <- c(0.5, 1, 2, 5)
+gamma_values <- c(0, 0.5, 1, 3)
+a_labels <- sprintf("a == %g", a_values)
+gamma_labels <- sprintf("gamma == %g", gamma_values)
+
+grid_df <- NULL
+grid_mode_df <- NULL
+profile_rows <- NULL
+for (a in a_values) {
+  for (g in gamma_values) {
+    grid_df <- rbind(grid_df, data.frame(grid, a_label = sprintf("a == %g", a),
+                                         gamma_label = sprintf("gamma == %g", g),
+                                         density = relative_density(rep(a, M), g)))
+    # modal profile, where it exists
+    modal_profile <- NULL
+    if (g == 0 && a > 1) modal_profile <- rep(1 / M, M)
+    if (g > 0 && a > 1) {
+      r <- (a - 1) / g
+      modal_profile <- laguerre_zeros(M, r - 1) / (M * (M + r - 1))
+    }
+    if (g > 0 && a == 1) modal_profile <- c(laguerre_zeros(M - 1, 1) / (M * (M - 1)), 0)
+    if (!is.null(modal_profile)) {
+      profile_rows <- rbind(profile_rows, data.frame(a_label = sprintf("a == %g", a), gamma = g,
+                                                     rank = 1:M, weight = sort(modal_profile, decreasing = TRUE)))
+      modes <- unique(round(t(apply(permutations, 1, function(o) modal_profile[o])), 10))
+      grid_mode_df <- rbind(grid_mode_df, data.frame(to_ternary(modes), a_label = sprintf("a == %g", a),
+                                                     gamma_label = sprintf("gamma == %g", g)))
+    }
+  }
+}
+grid_df$a_label <- factor(grid_df$a_label, levels = a_labels)
+grid_df$gamma_label <- factor(grid_df$gamma_label, levels = gamma_labels)
+grid_mode_df$a_label <- factor(grid_mode_df$a_label, levels = a_labels)
+grid_mode_df$gamma_label <- factor(grid_mode_df$gamma_label, levels = gamma_labels)
+
+p <- ggplot(grid_df, aes(x, y)) +
+  geom_tile(aes(fill = density), width = bin_width_x, height = bin_width_y) +
+  geom_path(data = triangle, colour = "grey40", linewidth = 0.3) +
+  geom_point(data = grid_mode_df, shape = 4, size = 1.3, stroke = 0.5, colour = "white") +
+  geom_text(data = vertex_df, aes(label = text), parse = TRUE, size = 2.6) +
+  scale_fill_viridis_c(name = "relative density", limits = c(0, 1)) +
+  facet_grid(a_label ~ gamma_label, labeller = label_parsed, switch = "y") +
+  coord_equal(clip = "off") +
+  theme_void(base_size = 10) +
+  theme(panel.spacing = unit(0.9, "lines"), strip.text.y.left = element_text(angle = 0),
+        plot.margin = margin(5, 5, 5, 5))
+
+# prior draws of the sorted weights for every cell of the grid
+n_violin <- 20000
+sorted_draws <- NULL
+for (a in a_values) {
+  for (g in gamma_values) {
+    set.seed(round(100 * a + 10 * g))
+    w <- t(apply(rjdir(n_violin, M, a, g), 1, sort, decreasing = TRUE))
+    sorted_draws <- rbind(sorted_draws, data.frame(a_label = sprintf("a == %g", a), gamma = g,
+                                                   rank = rep(1:M, each = n_violin), weight = as.vector(w)))
+  }
+}
+sorted_draws$a_label <- factor(sorted_draws$a_label, levels = a_labels)
+profile_rows$a_label <- factor(profile_rows$a_label, levels = a_labels)
+gamma_colours <- setNames(c("grey60", "#9ecae1", "#4292c6", "#08306b"), gamma_values)
+
+# right column, one panel per row of a; violins per rank, dodged by gamma;
+# black points: the modal profile
+gamma_offsets <- setNames((seq_along(gamma_values) - (length(gamma_values) + 1) / 2) * 0.2, gamma_values)
+column_draws <- sorted_draws
+column_draws$x <- column_draws$rank + gamma_offsets[as.character(column_draws$gamma)]
+column_draws$gamma <- factor(column_draws$gamma, levels = gamma_values)
+column_draws$column <- "sorted~weights"
+column_modes <- profile_rows
+column_modes$x <- column_modes$rank + gamma_offsets[as.character(column_modes$gamma)]
+column_modes$column <- "sorted~weights"
+profile_column <- ggplot(column_draws, aes(x, weight, fill = gamma, group = interaction(gamma, rank))) +
+  geom_violin(width = 0.19, scale = "width", colour = NA) +
+  geom_point(data = column_modes, aes(x, weight), inherit.aes = FALSE, size = 0.5) +
+  scale_fill_manual(values = gamma_colours, name = expression(gamma)) +
+  scale_x_continuous(breaks = 1:M, labels = c("1st", "2nd", "3rd")) +
+  scale_y_continuous(limits = c(0, 1), breaks = c(0, 0.5, 1)) +
+  facet_grid(a_label ~ column, labeller = label_parsed) +
+  labs(x = NULL, y = NULL) +
+  theme_minimal(base_size = 8) +
+  theme(aspect.ratio = 0.9, panel.spacing = unit(0.9, "lines"), strip.text.y = element_blank(),
+        strip.text.x = element_text(size = 10), panel.grid.minor = element_blank())
+
+p_column <- p + profile_column + plot_layout(widths = c(4, 1.4), guides = "collect") &
+  theme(legend.position = "bottom")
+ggsave(file.path(figures_dir, "fig_jd_grid.png"), p_column, width = 10, height = 7.6, dpi = 600, bg = "white")
+p_column
+```
+
+# Fixed modal profile, increasing $\gamma$
+
+Left: density of $\mathrm{JD}_3(a, \gamma)$ with $r = (a - 1)/\gamma = 4$ fixed
+and $\gamma$ increasing; crosses as above. Right: the three coordinates of
+the modal profile (largest, middle, smallest) against $r$; dotted: $1/3$;
+dashed: $r = 4$, the value on the left.
+
+```{r fig-simplex}
+#| fig-width: 11
+#| fig-height: 2.7
+r_fixed <- 4
+gamma_values <- c(0.5, 1, 2, 4)
+panel_labels <- sprintf("gamma == %g * ',' ~~ a == %g", gamma_values, 1 + r_fixed * gamma_values)
+
+modal_profile <- laguerre_zeros(M, r_fixed - 1) / (M * (M + r_fixed - 1))
+mode_points <- to_ternary(t(apply(permutations, 1, function(o) modal_profile[o])))
+density_df <- NULL
+mode_df <- NULL
+for (i in seq_along(gamma_values)) {
+  a <- 1 + r_fixed * gamma_values[i]
+  density_df <- rbind(density_df, data.frame(grid, label = panel_labels[i],
+                                             density = relative_density(rep(a, M), gamma_values[i])))
+  mode_df <- rbind(mode_df, data.frame(mode_points, label = panel_labels[i]))
+}
+density_df$label <- factor(density_df$label, levels = panel_labels)
+mode_df$label <- factor(mode_df$label, levels = panel_labels)
+
+simplex_plot <- ggplot(density_df, aes(x, y)) +
+  geom_tile(aes(fill = density), width = bin_width_x, height = bin_width_y) +
+  geom_path(data = triangle, colour = "grey40", linewidth = 0.3) +
+  geom_point(data = mode_df, shape = 4, size = 1.6, stroke = 0.6, colour = "white") +
+  geom_text(data = vertex_df, aes(label = text), parse = TRUE, size = 3) +
+  scale_fill_viridis_c(name = "relative\ndensity", limits = c(0, 1)) +
+  facet_wrap(~ label, nrow = 1, labeller = label_parsed) +
+  coord_equal(clip = "off") +
+  theme_void(base_size = 10) +
+  theme(legend.position = "left", plot.margin = margin(5, 10, 5, 5))
+
+# modal profile against r
+r_curve <- exp(seq(log(0.01), log(1000), length.out = 300))
+profile_df <- NULL
+for (r in r_curve) {
+  profile <- sort(laguerre_zeros(M, r - 1) / (M * (M + r - 1)), decreasing = TRUE)
+  profile_df <- rbind(profile_df, data.frame(r = r, weight = profile,
+                                             coordinate = c("largest", "middle", "smallest")))
+}
+start_labels <- profile_df[profile_df$r == min(profile_df$r), ]   # labels above the lines at the left end
+profile_plot <- ggplot(profile_df, aes(r, weight, group = coordinate)) +
+  geom_hline(yintercept = 1 / 3, linetype = "dotted", colour = "grey50") +
+  geom_vline(xintercept = r_fixed, linetype = "dashed", colour = "grey50") +
+  geom_line(colour = "firebrick", linewidth = 0.6) +
+  geom_text(data = start_labels, aes(label = coordinate), hjust = 0, vjust = -0.5, size = 2.8) +
+  scale_x_log10(breaks = c(0.01, 0.1, 1, 10, 100, 1000), labels = c("0.01", "0.1", "1", "10", "100", "1000"),
+                expand = expansion(mult = c(0.02, 0.05))) +
+  scale_y_continuous(limits = c(0, 1)) +
+  labs(x = "r", y = "modal profile") +
+  theme_minimal(base_size = 9) +
+  theme(panel.grid.minor = element_blank())
+
+p <- simplex_plot + profile_plot + plot_layout(widths = c(4, 1.4))
+ggsave(file.path(figures_dir, "fig_jd_simplex.png"), p, width = 11, height = 2.7, dpi = 600, bg = "white")
+p
+```
+
+# The generalised JD (Supplementary Material)
+
+Density of $\mathrm{GJD}_3(\boldsymbol a, \gamma)$ with $\boldsymbol a = (7, 3, 3)$
+and $\gamma = 0, 1, 3$ ($\gamma = 0$ is the asymmetric Dirichlet, with mode
+$(0.6, 0.2, 0.2)$). The mass sits near the corner $w_1$, on the line
+$w_2 = w_3$, and the repulsion splits it along that line.
+
+```{r fig-gjd}
+#| fig-width: 8
+#| fig-height: 3
+gjd_a <- c(7, 3, 3)
+gjd_gammas <- c(0, 1, 3)
+gjd_labels <- sprintf("gamma == %g", gjd_gammas)
+gjd_df <- NULL
+for (i in seq_along(gjd_gammas)) {
+  gjd_df <- rbind(gjd_df, data.frame(grid, label = gjd_labels[i],
+                                     density = relative_density(gjd_a, gjd_gammas[i])))
+}
+gjd_df$label <- factor(gjd_df$label, levels = gjd_labels)
+vertex_df_w <- vertex_df
+vertex_df_w$text <- c("w[1]", "w[2]", "w[3]")     # the supplement writes the weights as w
+p <- ggplot(gjd_df, aes(x, y)) +
+  geom_tile(aes(fill = density), width = bin_width_x, height = bin_width_y) +
+  geom_path(data = triangle, colour = "grey40", linewidth = 0.3) +
+  geom_text(data = vertex_df_w, aes(label = text), parse = TRUE, size = 3) +
+  scale_fill_viridis_c(name = "relative\ndensity", limits = c(0, 1)) +
+  facet_wrap(~ label, nrow = 1, labeller = label_parsed) +
+  coord_equal(clip = "off") +
+  theme_void(base_size = 10) +
+  theme(plot.margin = margin(5, 5, 5, 10))
+ggsave(file.path(figures_dir, "fig_gjd_simplex.pdf"), p, width = 8, height = 3, device = cairo_pdf)
+p
+```
+
+# The limiting entropy (Supplementary Material)
+
+Left: the entropy deficit $\log M - S_M^\ast$ of the limiting spectrum
+$\omega^\ast$, against $M$; dashed: $1/2$. Right: effective dimensions divided
+by $M$, from the entropy, $e^{S_M^\ast}/M$ (solid; dashed: $e^{-1/2}$), and from
+the purity, $1/(M P^\ast)$ (dotted; equal to $1/2$ for every $M$).
+
+```{r fig-entropy}
+#| fig-width: 8
+#| fig-height: 3.2
+M_values <- 2:100
+entropy_df <- NULL
+for (M_value in M_values) {
+  limit_positive <- laguerre_zeros(M_value - 1, 1) / (M_value * (M_value - 1))   # zero weight dropped
+  entropy_limit <- -sum(limit_positive * log(limit_positive))
+  purity_limit <- sum(limit_positive^2)
+  entropy_df <- rbind(entropy_df, data.frame(M = M_value, deficit = log(M_value) - entropy_limit,
+                                             entropy_dimension = exp(entropy_limit) / M_value,
+                                             purity_dimension = 1 / (M_value * purity_limit)))
+}
+
+deficit_plot <- ggplot(entropy_df, aes(M, deficit)) +
+  geom_hline(yintercept = 0.5, linetype = "dashed", colour = "grey50") +
+  geom_line() +
+  geom_point(size = 0.6) +
+  scale_x_log10(breaks = c(2, 5, 10, 20, 50, 100)) +
+  labs(x = "M", y = expression(log ~ M - S[M]^"*"))
+
+dimension_df <- rbind(data.frame(M = entropy_df$M, value = entropy_df$entropy_dimension, source = "entropy"),
+                      data.frame(M = entropy_df$M, value = entropy_df$purity_dimension, source = "purity"))
+dimension_plot <- ggplot(dimension_df, aes(M, value, linetype = source)) +
+  geom_hline(yintercept = exp(-0.5), linetype = "dashed", colour = "grey50") +
+  geom_line() +
+  scale_linetype_manual(values = c(entropy = "solid", purity = "dotted"), name = NULL) +
+  scale_x_log10(breaks = c(2, 5, 10, 20, 50, 100)) +
+  coord_cartesian(ylim = c(0.45, 0.65)) +
+  labs(x = "M", y = "effective dimension / M") +
+  theme(legend.position = "bottom")
+
+p <- deficit_plot + dimension_plot
+ggsave(file.path(figures_dir, "fig_entropy_limit.pdf"), p, width = 8, height = 3.2, device = cairo_pdf)
+p
+knitr::kable(entropy_df[entropy_df$M %in% c(3, 10, 50), ], digits = 3, row.names = FALSE)
+```
+
+# Fluctuations of the frozen spectrum
+
+Histograms: exact draws (`rjdir`) of $\mathrm{JD}_M(a, \gamma)$ for
+$M = 4$, $a = 2$ and $\gamma = 10^2, 10^3$ (rows). Red: the limiting
+distributions. Left: $\gamma\,\omega_{(1)}$ against
+$\mathrm{Gamma}\{a, M^2(M - 1)\}$. Middle: $\sqrt{\gamma}\,(\omega_{(M)} - z^\ast_{M-1})$,
+the largest weight, against its normal marginal $N\{0, (\Sigma_M)_{M-1,M-1}\}$.
+Right: $\sqrt{\gamma}\,(S(\rho) - S_M^\ast)$ against $N(0, \sigma^2_{S,M})$.
+
+```{r fig-fluctuations}
+#| fig-width: 9
+#| fig-height: 4.5
+M <- 4
+a <- 2
+gamma_values <- c(100, 1000)
+n_draws <- 20000
+
+# limits: z* (positive part of the limiting spectrum), Sigma_M, sigma^2_S
+n <- M - 1
+z_star <- laguerre_zeros(n, 1) / (M * (M - 1))
+H <- matrix(0, n, n)
+for (i in 1:n) {
+  for (j in 1:n) {
+    if (i != j) H[i, j] <- -2 / (z_star[i] - z_star[j])^2
+  }
+  H[i, i] <- 2 / z_star[i]^2 + sum(2 / (z_star[i] - z_star[-i])^2)
+}
+B <- rbind(diag(n - 1), rep(-1, n - 1))
+K <- t(B) %*% H %*% B
+Sigma <- B %*% solve(K) %*% t(B)
+entropy_limit <- -sum(z_star * log(z_star))
+sigma2_S <- as.numeric(t(log(z_star)) %*% Sigma %*% log(z_star))
+gamma_rate <- M^2 * (M - 1)
+
+quantity_labels <- c("gamma ~ omega[(1)]",
+                     "sqrt(gamma) ~ (omega[(M)] - z[M-1]^'*')",
+                     "sqrt(gamma) ~ (S(rho) - S[M]^'*')")
+draws_df <- NULL
+limit_df <- NULL
+for (g in gamma_values) {
+  set.seed(g)
+  w <- t(apply(rjdir(n_draws, M, a, g), 1, sort))     # increasing: w[, 1] smallest
+  smallest <- g * w[, 1]
+  largest <- sqrt(g) * (w[, M] - z_star[n])
+  entropy <- sqrt(g) * (-rowSums(w * log(w)) - entropy_limit)
+  row_label <- sprintf("gamma == %g", g)
+  draws_df <- rbind(draws_df,
+                    data.frame(gamma = row_label, quantity = quantity_labels[1], value = smallest),
+                    data.frame(gamma = row_label, quantity = quantity_labels[2], value = largest),
+                    data.frame(gamma = row_label, quantity = quantity_labels[3], value = entropy))
+  grid_smallest <- seq(0, quantile(smallest, 0.999), length.out = 400)
+  grid_largest <- seq(min(largest), max(largest), length.out = 400)
+  grid_entropy <- seq(min(entropy), max(entropy), length.out = 400)
+  limit_df <- rbind(limit_df,
+                    data.frame(gamma = row_label, quantity = quantity_labels[1], value = grid_smallest,
+                               density = dgamma(grid_smallest, shape = a, rate = gamma_rate)),
+                    data.frame(gamma = row_label, quantity = quantity_labels[2], value = grid_largest,
+                               density = dnorm(grid_largest, 0, sqrt(Sigma[n, n]))),
+                    data.frame(gamma = row_label, quantity = quantity_labels[3], value = grid_entropy,
+                               density = dnorm(grid_entropy, 0, sqrt(sigma2_S))))
+}
+draws_df$quantity <- factor(draws_df$quantity, levels = quantity_labels)
+limit_df$quantity <- factor(limit_df$quantity, levels = quantity_labels)
+# drop the far tail of gamma * omega_(1) so the histogram is not squeezed
+upper_smallest <- quantile(draws_df$value[draws_df$quantity == quantity_labels[1]], 0.999)
+draws_df <- draws_df[!(draws_df$quantity == quantity_labels[1] & draws_df$value > upper_smallest), ]
+
+p <- ggplot(draws_df, aes(value)) +
+  geom_histogram(aes(y = after_stat(density)), bins = 70, boundary = 0, fill = "grey75", colour = "white",
+                 linewidth = 0.1) +
+  geom_line(data = limit_df, aes(value, density), colour = "firebrick", linewidth = 0.6) +
+  facet_grid(gamma ~ quantity, scales = "free", labeller = label_parsed) +
+  labs(x = NULL, y = "density")
+ggsave(file.path(figures_dir, "fig_fluctuations.pdf"), p, width = 9, height = 4.5, device = cairo_pdf)
+p
+```
