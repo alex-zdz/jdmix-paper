@@ -57,7 +57,7 @@ n_burn <- 5000
 n_save <- 5000
 n_keep <- 1000               # thinned sorted-size draws stored per chain
 weights_n_rep <- 10          # Dirichlet-proposal MH steps for the weights per iteration (gamma > 0)
-n_cores <- detectCores() - 2
+n_cores <- max(1, detectCores() - 2)
 ```
 
 ```{r design}

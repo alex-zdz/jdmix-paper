@@ -73,7 +73,7 @@ weights_n_rep <- 10             # Dirichlet-proposal MH steps for the weights pe
 M_n_rep <- 20                   # birth-death attempts per iteration
 n_prior <- 20000                # prior draws for the priors figure
 max_rank <- 6                   # ranks shown in the sorted-size figure
-n_cores <- detectCores() - 2
+n_cores <- max(1, detectCores() - 2)
 
 site_colours <- setNames(c("#E69F00", "#1B9E9E", "#7B3FA0", "#D55E00", "#56B4E9"), sites)
 zeta_levels <- paste("zeta =", zeta_values)

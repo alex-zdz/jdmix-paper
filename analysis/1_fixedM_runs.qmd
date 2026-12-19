@@ -67,7 +67,7 @@ n_save <- 3000
 n_burn <- 3000
 n_keep <- 1000               # thinned sorted-size draws stored per chain (for the figures)
 weights_n_rep <- 10          # Dirichlet-proposal MH steps for the weights per iteration (gamma > 0)
-n_cores <- detectCores() - 2
+n_cores <- max(1, detectCores() - 2)
 
 # modal profile of JDir(a, gamma, M): depends on r = (a - 1) / gamma only
 jdir_modal_profile <- function(r, M) {
