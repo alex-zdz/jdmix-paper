@@ -1,5 +1,5 @@
 ---
-title: "Section 6.3 figures: fixed M"
+title: "Section 5.1 figures: fixed M"
 format:
   html:
     embed-resources: true
@@ -83,9 +83,9 @@ for (profile in profiles) {
     "Dir(1)" = "Dir(1) (uniform)",
     "Dir(true mode)" = paste0("Dir(", paste(signif(alpha, 3), collapse = ", "), ") (true mode)"),
     "Dir(true mode, mass 10)" = paste0("Dir(", paste(signif(alpha_old, 3), collapse = ", "), ") (true mode)"),
-    "JDir(3, 1, 2)" = "JDir(3, 1) (r = 2, steep)",
-    "JDir(9, 1, 8)" = "JDir(9, 1) (r = 8, shallow)",
-    "JDir(true mode, 2)" = paste0("JDir(", signif(1 + near_mode_gamma * r, 3), ", ", near_mode_gamma,
+    "JDir(3, 1, 2)" = "JD\u2084(3, 1) (r = 2, steep)",
+    "JDir(9, 1, 8)" = "JD\u2084(9, 1) (r = 8, shallow)",
+    "JDir(true mode, 2)" = paste0("JD\u2084(", signif(1 + near_mode_gamma * r, 3), ", ", near_mode_gamma,
                                   ") (r = ", r, ", near mode)"),
     "JDir(true mode, small gamma)" = paste0("JDir(", signif(1 + gamma_small * r, 3), ", ", gamma_small,
                                             ") (r = ", r, ", near mode)"))
@@ -410,6 +410,7 @@ sd, dataset 1, GE locations; short dashed lines: true sizes.
 #| fig-width: 12
 #| fig-height: 4.5
 design <- readRDS(file.path(results_dir, "design.rds"))
+design$file <- file.path(results_dir, "fits", basename(design$file))
 run_prior <- design$prior
 design$prior[run_prior == "Dir(true mode)"] <- "Dir(true mode, mass 10)"
 design$prior[run_prior == "Dir(true mode, matched)"] <- "Dir(true mode)"

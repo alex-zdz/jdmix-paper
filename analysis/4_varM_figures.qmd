@@ -1,5 +1,5 @@
 ---
-title: "Section 6.4 figures: variable M"
+title: "Section 5.2 figures: variable M"
 format:
   html:
     embed-resources: true
@@ -26,6 +26,12 @@ with the same locations; JDir(true mode, 2) against Dir(1).
 library(ggplot2)
 library(dplyr)
 
+greek <- function(x) {
+  x <- gsub("gamma", "\u03b3", x, fixed = TRUE)
+  x <- gsub("zeta", "\u03b6", x, fixed = TRUE)
+  sub(", GE$", "", x)
+}
+
 pkg_root <- rprojroot::find_package_root_file()
 
 runs_dir <- file.path(pkg_root, "analysis", "results", "varM")
@@ -36,6 +42,7 @@ dir.create(figures_dir, recursive = TRUE, showWarnings = FALSE)
 dir.create(dirname(numbers_file), recursive = TRUE, showWarnings = FALSE)
 
 design <- readRDS(file.path(runs_dir, "design.rds"))
+design$file <- file.path(runs_dir, "fits", basename(design$file))
 design$profile[design$profile == "flat"] <- "shallow"   # the runs call it "flat", the paper "shallow"
 datasets <- readRDS(file.path(fixedM_dir, "datasets.rds"))
 
@@ -166,7 +173,7 @@ absolute_ge_df$a_label <- droplevels(absolute_ge_df$a_label)
 p_ge <- ggplot(absolute_ge_df, aes(factor(separation), reduction, fill = fit)) +
   geom_hline(yintercept = 0, colour = "grey40") +
   geom_boxplot(outlier.size = 0.4, linewidth = 0.25, position = position_dodge(0.85), width = 0.8) +
-  scale_fill_manual(values = fit_colours, drop = TRUE) +
+  scale_fill_manual(values = fit_colours, drop = TRUE, labels = greek) +
   facet_grid(shape + profile ~ a_label) +
   labs(x = "separation (sd)", y = expression(W[1] ~ "reduction vs the Dirichlet"), fill = NULL) +
   theme(legend.position = "bottom")
@@ -204,7 +211,7 @@ relative_ge_df <- relative_df[relative_df$locations == "GE", ]
 p_ge <- ggplot(relative_ge_df, aes(factor(separation), relative, fill = fit)) +
   geom_hline(yintercept = 0, colour = "grey40") +
   geom_boxplot(outlier.size = 0.4, linewidth = 0.25, position = position_dodge(0.85), width = 0.8) +
-  scale_fill_manual(values = fit_colours, drop = TRUE) +
+  scale_fill_manual(values = fit_colours, drop = TRUE, labels = greek) +
   coord_cartesian(ylim = c(relative_floor, 100)) +
   facet_grid(shape + profile ~ a_label) +
   labs(x = "separation (sd)", y = expression("relative" ~ W[1] ~ "reduction vs the Dirichlet (%)"), fill = NULL) +
@@ -268,7 +275,7 @@ is how many fewer observations must change cluster to reach the true sizes
 ```{r fig-box-observations}
 #| fig-width: 14
 #| fig-height: 10
-N_by_profile <- c(steep = 1000, shallow = 625)   # 6.3 design: smallest cluster has 50 points
+N_by_profile <- c(steep = 1000, shallow = 625)   # 5.1 design: smallest cluster has 50 points
 paired$observations <- paired$reduction * M_true / 2 * N_by_profile[as.character(paired$profile)]
 p <- ggplot(paired, aes(factor(separation), observations, fill = fit)) +
   geom_hline(yintercept = 0, colour = "grey40") +
@@ -505,15 +512,17 @@ if (!is.null(count_table)) {
   compare_df <- small_df[small_df$locations == "GE" & small_df$gamma %in% c(0, 1) &
                            small_df$a %in% compare_a_values, ]
   compare_df$a_label <- factor(paste("a =", compare_df$a), levels = paste("a =", compare_a_values))
-  compare_df$prior_type <- factor(ifelse(compare_df$gamma == 0, "Dir(a)", "JDir(a, 1)"),
-                                  levels = c("Dir(a)", "JDir(a, 1)"))
+  compare_df$prior_type <- factor(ifelse(compare_df$gamma == 0, "Dir(a)", "JD(a, 1)"),
+                                  levels = c("Dir(a)", "JD(a, 1)"))
   compare_df$lambda_label <- droplevels(compare_df$lambda_label)
   p <- ggplot(compare_df, aes(value, share, fill = prior_type)) +
     geom_col(position = position_dodge(0.8, preserve = "single"), width = 0.75) +
     geom_vline(xintercept = M_true, colour = "red", linetype = "dashed", linewidth = 0.3) +
-    scale_fill_manual(values = c("Dir(a)" = "grey60", "JDir(a, 1)" = "#4292c6")) +
+    scale_fill_manual(values = c("Dir(a)" = "grey60", "JD(a, 1)" = "#4292c6")) +
     scale_x_continuous(breaks = function(limits) seq(1, ceiling(limits[2]))) +
-    facet_grid(lambda_label ~ a_label + variable, labeller = labeller(lambda_label = label_parsed)) +
+    facet_grid(lambda_label ~ a_label + variable,
+               labeller = labeller(lambda_label = label_parsed,
+                                   variable = as_labeller(c(M = "M", M_a = "M[a]"), label_parsed))) +
     labs(x = "number of components", y = "estimated posterior probability", fill = NULL) +
     theme(legend.position = "bottom")
   ggsave(file.path(figures_dir, "fig64_M_dir_vs_jdir.pdf"), p, width = 14, height = 10, device = cairo_pdf)

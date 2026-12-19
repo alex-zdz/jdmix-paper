@@ -1,5 +1,5 @@
 ---
-title: "Section 6.3 runs: fixed M"
+title: "Section 5.1 runs: fixed M"
 format:
   html:
     embed-resources: true
@@ -10,7 +10,7 @@ execute:
   message: false
 ---
 
-Runs for Section 6.3, on the design of `jdir_skewed_grid`. Every chain is
+Runs for Section 5.1, on the design of `jdir_skewed_grid`. Every chain is
 saved as its own rds file and skipped if the file exists, so the file can be
 re-rendered after an interruption (the Gaussian chains of the previous version
 are reused). The figures are made in `2_fixedM_figures.qmd`.

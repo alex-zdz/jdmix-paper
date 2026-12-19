@@ -284,7 +284,7 @@ for (i in seq_along(gjd_gammas)) {
 }
 gjd_df$label <- factor(gjd_df$label, levels = gjd_labels)
 vertex_df_w <- vertex_df
-vertex_df_w$text <- c("w[1]", "w[2]", "w[3]")     # the supplement writes the weights as w
+vertex_df_w$text <- c("omega[1]", "omega[2]", "omega[3]")
 p <- ggplot(gjd_df, aes(x, y)) +
   geom_tile(aes(fill = density), width = bin_width_x, height = bin_width_y) +
   geom_path(data = triangle, colour = "grey40", linewidth = 0.3) +
