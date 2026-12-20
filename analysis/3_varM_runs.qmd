@@ -1,5 +1,5 @@
 ---
-title: "Section 6.4 runs: variable M"
+title: "Section 5.2 runs: variable M"
 format:
   html:
     embed-resources: true
@@ -10,19 +10,19 @@ execute:
   message: false
 ---
 
-Runs for Section 6.4, on the datasets of Section 6.3 (`analysis/results/fixedM/datasets.rds`).
+Runs for Section 5.2, on the datasets of Section 5.1 (`analysis/results/fixedM/datasets.rds`).
 Every chain is saved as its own rds file and skipped if the file exists. With
 `pilot <- TRUE` only the pilot runs (Gaussian clusters, 3 sd, replicate 1,
 both profiles); its chains are part of the full design and are reused.
 
-- **Data**: the 6.3 datasets ($M^{\text{true}} = 4$, steep and flat profiles,
+- **Data**: the 5.1 datasets ($M^{\text{true}} = 4$, steep and flat profiles,
   Gaussian and skewed clusters) at separations 2.5, 3, 3.5 and 4.5 sd, 10
   replicates.
 - **Priors**: Dir($a$) and JDir($a$, $\gamma$, $r$) for $a \in \{0.01, 0.03, 0.1, 0.5, 1, 3, 5\}$ ($a < 0.5$ only for Gaussian clusters, steep profile, 3 sd; $a = 0.01$ with GE locations only; the $a < 0.5$ GE runs also with $\lambda = 1, 5, 10$) and
-  $\gamma \in \{0, 0.5, 1\}$, $r = (a - 1)/\gamma$; plus JDir(true mode, 2) of 6.3.
+  $\gamma \in \{0, 0.5, 1\}$, $r = (a - 1)/\gamma$; plus JDir(true mode, 2) of 5.1.
 - **Model**: $M - 1 \sim \text{Poisson}(3)$, GE($\zeta = 1$) or iid $N(0, I)$
   locations, inverse-Wishart default; $\gamma$ and $\zeta$ fixed. Birth-death:
-  partially marginal move for $a > 1$, conditional move otherwise.
+  partially collapsed move for $a > 1$, conditional move otherwise.
 - **Chains**: two per prior, location prior and dataset, from a random
   allocation on 1 and on 10 clusters; the same two starts for every prior.
 
@@ -57,7 +57,7 @@ n_burn <- 5000
 n_save <- 5000
 n_keep <- 1000               # thinned sorted-size draws stored per chain
 weights_n_rep <- 10          # Dirichlet-proposal MH steps for the weights per iteration (gamma > 0)
-n_cores <- detectCores() - 2
+n_cores <- max(1, detectCores() - 2)
 ```
 
 ```{r design}
@@ -142,7 +142,7 @@ run_chain <- function(i) {
   w <- rgamma(M_start, 1)
   start <- list(z = z, w = w / sum(w), mu = mu, Sigma = Sigma)
 
-  # birth-death: partially marginal move for a > 1, conditional move otherwise
+  # birth-death: partially collapsed move for a > 1, conditional move otherwise
   options <- jd_repulsive_options(weights_method = "dirichlet",
                                   weights_n_rep = if (job$gamma > 0) weights_n_rep else 1,
                                   M_method = if (job$a > 1) "marginal" else "empty")

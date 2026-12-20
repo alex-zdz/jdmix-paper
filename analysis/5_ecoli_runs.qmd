@@ -1,5 +1,5 @@
 ---
-title: "Section 6.5: E. coli, site x signal, D = `r params$dims`"
+title: "Section 5.3: E. coli, site x signal, D = `r params$dims`"
 format:
   html:
     embed-resources: true
@@ -73,7 +73,7 @@ weights_n_rep <- 10             # Dirichlet-proposal MH steps for the weights pe
 M_n_rep <- 20                   # birth-death attempts per iteration
 n_prior <- 20000                # prior draws for the priors figure
 max_rank <- 6                   # ranks shown in the sorted-size figure
-n_cores <- detectCores() - 2
+n_cores <- max(1, detectCores() - 2)
 
 site_colours <- setNames(c("#E69F00", "#1B9E9E", "#7B3FA0", "#D55E00", "#56B4E9"), sites)
 zeta_levels <- paste("zeta =", zeta_values)
@@ -153,7 +153,7 @@ knitr::kable(priors[, c("prior", "role", "reference", "modal_profile")], row.nam
 
 Asymmetric Dirichlet priors on the true profile, run with $M = 5$ fixed (report
 only): $\alpha_k = 1 + \text{mass} \cdot 5\, w_{(k)}$, each $\alpha_k$ tied to
-component $k$. The less concentrated one has mass 10 (as in Section 6.3), the
+component $k$. The less concentrated one has mass 10 (as in Section 5.1), the
 more concentrated one the mass whose total sd of the sorted weights equals that
 of JDir(5, 2, 2).
 
@@ -266,7 +266,7 @@ run_chain <- function(i) {
   w <- rgamma(M_start, 1)
   start <- list(z = z, w = w / sum(w), mu = mu, Sigma = Sigma)
 
-  # birth-death: partially marginal move for a > 1, conditional move otherwise
+  # birth-death: partially collapsed move for a > 1, conditional move otherwise
   # weights: Dirichlet-proposal step, or the bump step for gamma >= 5 (and the cross-check)
   options <- jd_repulsive_options(weights_method = job$weights_method,
                                   weights_n_rep = if (job$gamma == 0) 1
@@ -406,13 +406,14 @@ for (pair in variable_pairs) {
     group = factor(ecoli$group, levels = sites))
 }
 data_df <- do.call(rbind, data_rows)
-group_labels <- paste0(sites, " (", true_counts, ")")
+group_labels <- paste0(c(cp = "cp", im = "im", pp = "pp", im_signal = "im (signal)",
+                         om_all = "om")[sites], " (", true_counts, ")")
 p <- ggplot(data_df, aes(x, y, colour = group)) +
   geom_point(size = 1.2, alpha = 0.8) +
   scale_colour_manual(values = site_colours, labels = group_labels) +
   facet_wrap(~ panel, nrow = 1) +
-  labs(x = NULL, y = NULL, colour = NULL) +
-  theme(legend.position = "right")
+  labs(x = "McGeoch score (standardised)", y = "ALOM score (standardised)", colour = NULL) +
+  theme(legend.position = "right", strip.text = element_blank())
 ggsave(file.path(figures_dir, "fig65_data.pdf"), p, width = 4 * length(variable_pairs) + 1.5, height = 4,
        device = cairo_pdf)
 p

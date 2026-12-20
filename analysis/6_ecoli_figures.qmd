@@ -1,5 +1,5 @@
 ---
-title: "Section 6.5: E. coli, site x signal, D = 2 -- figure versions"
+title: "Section 5.3: E. coli, site x signal, D = 2 -- figure versions"
 format:
   html:
     embed-resources: true
@@ -19,6 +19,12 @@ seed). The JDirs are grouped by r: r = 2 and r = 8 (elicited), r* (oracle).
 ```{r setup}
 library(ggplot2)
 library(dplyr)
+
+greek <- function(x) {
+  x <- gsub("gamma", "\u03b3", x, fixed = TRUE)
+  x <- gsub("zeta", "\u03b6", x, fixed = TRUE)
+  sub(", GE$", "", x)
+}
 
 pkg_root <- rprojroot::find_package_root_file()
 devtools::load_all(pkg_root, quiet = TRUE)      # rjdir for the prior figures
@@ -50,6 +56,7 @@ true_sorted <- sort(as.numeric(table(groups)), decreasing = TRUE) / N
 M_true <- length(true_sorted)
 
 design <- readRDS(file.path(results_dir, "design.rds"))
+design$file <- file.path(results_dir, "fits", basename(design$file))
 if (!"check" %in% names(design)) design$check <- FALSE
 if (!"fixed_M" %in% names(design)) design$fixed_M <- FALSE
 asymmetric_design <- design[design$fixed_M & file.exists(design$file), ]   # last section only
@@ -191,7 +198,7 @@ for (oracle in c(TRUE, FALSE)) {
                  position = position_dodge(0.85), size = 0.7, inherit.aes = FALSE) +
       geom_segment(data = truth_df, aes(x = rank - 0.45, xend = rank + 0.45, y = value, yend = value),
                    inherit.aes = FALSE, linetype = "dashed", colour = "red", linewidth = 0.4) +
-      scale_fill_manual(values = c(dirichlet_colours, gamma_colours), drop = TRUE) +
+      scale_fill_manual(values = c(dirichlet_colours, gamma_colours), drop = TRUE, labels = greek) +
       scale_x_continuous(breaks = 1:M_true) +
       facet_wrap(~ panel, nrow = 1) +
       labs(x = "rank of the weight (1 = largest)", y = "weight", fill = NULL) +
@@ -280,7 +287,7 @@ for (oracle in c(TRUE, FALSE)) {
   p <- ggplot(block_df, aes(x, relative, fill = fill)) +
     geom_hline(yintercept = 0, colour = "grey40") +
     geom_boxplot(outlier.size = 0.4, linewidth = 0.25, position = position_dodge(0.85), width = 0.8) +
-    scale_fill_manual(values = c(grey_fills, zeta_colours), breaks = zeta_levels) +
+    scale_fill_manual(values = c(grey_fills, zeta_colours), breaks = zeta_levels, labels = greek) +
     coord_cartesian(ylim = c(lower, upper)) +
     facet_grid(~ panel, scales = "free_x", space = "free_x") +
     labs(x = expression(gamma), y = expression("relative" ~ W[1] ~ "reduction vs Dir(1) (%)"), fill = NULL) +
@@ -351,7 +358,7 @@ for (oracle in c(TRUE, FALSE)) {
   p <- ggplot(df, aes(rank, mean, colour = colour)) +
     geom_pointrange(aes(ymin = lower, ymax = upper), position = position_dodge(0.7), size = 0.15) +
     geom_point(data = truth_rank_df, aes(rank, value), inherit.aes = FALSE, shape = 4, size = 2) +
-    scale_colour_manual(values = c(dirichlet_colours, gamma_colours)) +
+    scale_colour_manual(values = c(dirichlet_colours, gamma_colours), labels = greek) +
     scale_x_continuous(breaks = 1:max_rank) +
     facet_grid(zeta_label ~ panel) +
     labs(x = "rank of the cluster (1 = largest)", y = "cluster proportion", colour = NULL, title = tag) +
@@ -379,7 +386,7 @@ df$colour <- factor(df$colour, levels = c(names(dirichlet_colours), gamma_levels
 p <- ggplot(df, aes(rank, mean, colour = colour)) +
   geom_pointrange(aes(ymin = lower, ymax = upper), position = position_dodge(0.7), size = 0.2) +
   geom_point(data = truth_rank_df, aes(rank, value), inherit.aes = FALSE, shape = 4, size = 2.5) +
-  scale_colour_manual(values = c(dirichlet_colours, gamma_colours)) +
+  scale_colour_manual(values = c(dirichlet_colours, gamma_colours), labels = greek) +
   scale_x_continuous(breaks = 1:max_rank) +
   facet_wrap(~ panel, nrow = 1) +
   labs(x = "rank of the cluster (1 = largest)", y = "cluster proportion", colour = NULL) +

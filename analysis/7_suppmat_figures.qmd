@@ -10,19 +10,19 @@ execute:
   message: false
 ---
 
-Reads the chains of Sections 6.3 (fixed $M$), 6.4 (variable $M$) and 6.5
+Reads the chains of Sections 5.1 (fixed $M$), 5.2 (variable $M$) and 5.3
 (E. coli) and writes the Supplementary Material figures into
 `overleaf/paper/figures/suppmat/` (nothing is committed):
 
 - `figS_ari_fixedM.pdf`, `figS_ari_varM.pdf`: ARI against the reference Dirichlet
-- `figS_chain_agreement.pdf`: $\widehat W_1$ of the two starts against each other, 6.3 and 6.4
+- `figS_chain_agreement.pdf`: $\widehat W_1$ of the two starts against each other, 5.1 and 5.2
 - `figS_start_agreement_fixedM.pdf`, `figS_start_agreement_varM.pdf`: per design cell, the number of
   datasets on which the two starts disagree on which prior recovers the size profile better
 - `figS_traces_fixedM.pdf`, `figS_traces_varM.pdf`, `figS_traces_ecoli.pdf`: traces of $W_1$ (and $M_a$)
   for one representative dataset per section
 
 Each prior is compared with its reference Dirichlet on the same dataset
-(Dir(1) in 6.3 and 6.5, Dir($a$) in 6.4). Chain $k$ of every prior on a dataset
+(Dir(1) in 5.1 and 5.3, Dir($a$) in 5.2). Chain $k$ of every prior on a dataset
 uses the same start and seed, so the two starts give two matched comparisons.
 The starts agree if both comparisons favour the same prior.
 
@@ -32,6 +32,12 @@ library(patchwork)
 library(dplyr)
 library(parallel)
 
+greek <- function(x) {
+  x <- gsub("gamma", "\u03b3", x, fixed = TRUE)
+  x <- gsub("zeta", "\u03b6", x, fixed = TRUE)
+  sub(", GE$", "", x)
+}
+
 pkg_root <- rprojroot::find_package_root_file()
 fixedM_dir <- file.path(pkg_root, "analysis", "results", "fixedM")
 varM_dir <- file.path(pkg_root, "analysis", "results", "varM")
@@ -39,10 +45,10 @@ ecoli_dir <- file.path(pkg_root, "analysis", "results", "ecoli")
 figures_dir <- file.path(pkg_root, "overleaf", "paper", "figures", "suppmat")
 dir.create(figures_dir, recursive = TRUE, showWarnings = FALSE)
 
-n_cores <- detectCores() - 2
-include_asymmetric <- FALSE      # 6.3: the asymmetric Dirichlet in the agreement figures (its chains differ by design)
+n_cores <- max(1, detectCores() - 2)
+include_asymmetric <- FALSE      # 5.1: the asymmetric Dirichlet in the agreement figures (its chains differ by design)
 ecoli_counts <- c(143, 77, 52, 39, 25)
-varM_box_a <- c(0.5, 1, 3)       # concentrations of the 6.4 W1 boxplot
+varM_box_a <- c(0.5, 1, 3)       # concentrations of the 5.2 W1 boxplot
 
 # datasets and priors of the trace plots: Gaussian clusters, steep profile, 3 sd; the dataset whose
 # relative W1 reduction is closest to the median of the 10 datasets of the cell
@@ -53,24 +59,24 @@ fixedM_trace_priors <- c("Dir(1)", "JDir(true mode, 2)")
 varM_trace_priors <- c("Dir(1)", "JDir(1, 1, 0)")
 ecoli_trace_priors <- c("Dir(1)", "JDir(7, 3, 2)")
 ecoli_trace_zeta <- 0.1
-fixedM_n_save <- 3000            # retained iterations per chain in 6.3 (for the iteration axis)
+fixedM_n_save <- 3000            # retained iterations per chain in 5.1 (for the iteration axis)
 
-# 6.3 priors in the paper (run names) and their labels per profile
+# 5.1 priors in the paper (run names) and their labels per profile
 fixedM_priors <- c("Dir(0.1)", "Dir(1)", "Dir(true mode, matched)", "JDir(3, 1, 2)", "JDir(9, 1, 8)",
                    "JDir(true mode, 2)")
 fixedM_labels <- list(
   steep = c("Dir(0.1)" = "Dir(0.1)",
             "Dir(1)" = "Dir(1)",
             "Dir(true mode, matched)" = "Dir(51.4, 22, 9.4, 5.2) (true mode)",
-            "JDir(3, 1, 2)" = "JDir(3, 1, 2)",
-            "JDir(9, 1, 8)" = "JDir(9, 1, 8)",
-            "JDir(true mode, 2)" = "JDir(2.5, 2) (r = 0.75, near mode)"),
+            "JDir(3, 1, 2)" = "JD\u2084(3, 1) (r = 2, steep)",
+            "JDir(9, 1, 8)" = "JD\u2084(9, 1) (r = 8, shallow)",
+            "JDir(true mode, 2)" = "JD\u2084(2.5, 2) (r = 0.75, near mode)"),
   shallow = c("Dir(0.1)" = "Dir(0.1)",
            "Dir(1)" = "Dir(1)",
            "Dir(true mode, matched)" = "Dir(104, 69.4, 39.8, 19.2) (true mode)",
-           "JDir(3, 1, 2)" = "JDir(3, 1, 2)",
-           "JDir(9, 1, 8)" = "JDir(9, 1, 8)",
-           "JDir(true mode, 2)" = "JDir(14.5, 2) (r = 6.75, near mode)"))
+           "JDir(3, 1, 2)" = "JD\u2084(3, 1) (r = 2, steep)",
+           "JDir(9, 1, 8)" = "JD\u2084(9, 1) (r = 8, shallow)",
+           "JDir(true mode, 2)" = "JD\u2084(14.5, 2) (r = 6.75, near mode)"))
 fixedM_colours <- c("Dir(0.1)" = "#dfc27d", "Dir(true mode, matched)" = "#8c510a", "JDir(3, 1, 2)" = "#9ecae1",
                     "JDir(9, 1, 8)" = "#4292c6", "JDir(true mode, 2)" = "#08306b")
 family_colours <- c("Dirichlet" = "grey60", "asymmetric Dirichlet" = "#8c510a", "Jacobi-Dirichlet" = "#4292c6")
@@ -125,8 +131,9 @@ read_means <- function(files) {
   do.call(rbind, means)
 }
 
-# 6.3: GE locations, the priors in the paper
+# 5.1: GE locations, the priors in the paper
 fixedM_design <- readRDS(file.path(fixedM_dir, "design.rds"))
+fixedM_design$file <- file.path(fixedM_dir, "fits", basename(fixedM_design$file))
 datasets <- readRDS(file.path(fixedM_dir, "datasets.rds"))
 fixedM_design <- fixedM_design[fixedM_design$locations == "GE" & fixedM_design$prior %in% fixedM_priors &
                                  file.exists(fixedM_design$file), ]
@@ -136,8 +143,9 @@ fixedM_design$ari_mean <- means[, 2]
 fixedM_design <- fixedM_design[!is.na(fixedM_design$w1_mean), ]
 fixedM_design$profile[fixedM_design$profile == "flat"] <- "shallow"   # the runs call it "flat", the paper "shallow"
 
-# 6.4: GE locations, the W1 boxplot grid (a in varM_box_a, lambda = 3)
+# 5.2: GE locations, the W1 boxplot grid (a in varM_box_a, lambda = 3)
 varM_design <- readRDS(file.path(varM_dir, "design.rds"))
+varM_design$file <- file.path(varM_dir, "fits", basename(varM_design$file))
 varM_design <- varM_design[varM_design$locations == "GE" & varM_design$a %in% varM_box_a &
                              varM_design$lambda == 3 & file.exists(varM_design$file), ]
 means <- read_means(varM_design$file)
@@ -146,15 +154,16 @@ varM_design$ari_mean <- means[, 2]
 varM_design <- varM_design[!is.na(varM_design$w1_mean), ]
 varM_design$profile[varM_design$profile == "flat"] <- "shallow"
 
-# 6.5: all priors with variable M, without the cross-check chains of the weights step
+# 5.3: all priors with variable M, without the cross-check chains of the weights step
 ecoli_design <- readRDS(file.path(ecoli_dir, "design.rds"))
+ecoli_design$file <- file.path(ecoli_dir, "fits", basename(ecoli_design$file))
 ecoli_design <- ecoli_design[!ecoli_design$check & !ecoli_design$fixed_M & file.exists(ecoli_design$file), ]
 means <- read_means(ecoli_design$file)
 ecoli_design$w1_mean <- means[, 1]
 ecoli_design$M_a_mean <- means[, 3]
 ecoli_design <- ecoli_design[!is.na(ecoli_design$w1_mean), ]
 
-cat(nrow(fixedM_design), "chains of 6.3,", nrow(varM_design), "of 6.4 and", nrow(ecoli_design), "of 6.5 read\n")
+cat(nrow(fixedM_design), "chains of 5.1,", nrow(varM_design), "of 5.2 and", nrow(ecoli_design), "of 5.3 read\n")
 ```
 
 # Adjusted Rand index, fixed $M$
@@ -220,11 +229,11 @@ ari_varM$difference <- ari_varM$ari - ari_varM$ari_dir
 ari_varM$shape <- factor(ari_varM$shape, levels = c("Gaussian", "skewed"))
 ari_varM$profile <- factor(ari_varM$profile, levels = c("steep", "shallow"))
 ari_varM$a_label <- factor(paste("a =", ari_varM$a), levels = paste("a =", varM_box_a))
-ari_varM$label <- factor(paste0("JDir(a, ", ari_varM$gamma, ")"), levels = c("JDir(a, 0.5)", "JDir(a, 1)"))
+ari_varM$label <- factor(paste0("JD(a, ", ari_varM$gamma, ")"), levels = c("JD(a, 0.5)", "JD(a, 1)"))
 p <- ggplot(ari_varM, aes(factor(separation), difference, fill = label)) +
   geom_hline(yintercept = 0, colour = "grey40") +
   geom_boxplot(outlier.size = 0.4, linewidth = 0.25, position = position_dodge(0.85), width = 0.8) +
-  scale_fill_manual(values = c("JDir(a, 0.5)" = "#9ecae1", "JDir(a, 1)" = "#4292c6")) +
+  scale_fill_manual(values = c("JD(a, 0.5)" = "#9ecae1", "JD(a, 1)" = "#4292c6")) +
   facet_grid(shape + profile ~ a_label) +
   labs(x = "separation (sd)", y = "posterior mean ARI minus that of Dir(a)", fill = NULL) +
   theme(legend.position = "bottom")
@@ -236,8 +245,8 @@ p
 
 ## $\widehat W_1$ of the two starts
 
-One point per prior and dataset; dashed: equality. 6.3: two random
-allocations; 6.4: random allocations on one and on ten clusters.
+One point per prior and dataset; dashed: equality. 5.1: two random
+allocations; 5.2: random allocations on one and on ten clusters.
 
 ```{r fig-chain-agreement}
 #| fig-width: 10
@@ -351,7 +360,7 @@ p
 
 Per prior and $\zeta$: number of the ten matched chain pairs in which the
 Jacobi–Dirichlet prior has a lower $W_1$ than Dir(1), the reference of every
-prior in Section 6.5.
+prior in Section 5.3.
 
 ```{r ecoli-agreement}
 chains <- ecoli_design[, c("prior", "gamma", "zeta", "chain", "w1_mean")]
@@ -367,7 +376,7 @@ matched |>
 
 ## E. coli: posterior means per chain
 
-Structured as the $W_1$ boxplot of Section 6.5: the Dirichlet priors, then the
+Structured as the $W_1$ boxplot of Section 5.3: the Dirichlet priors, then the
 elicited Jacobi–Dirichlet priors with $r = 2$ and $r = 8$ by $\gamma$. One point
 per chain; colour: $\zeta$, shape: start. Top: posterior mean of $W_1$, bottom:
 posterior mean of $M_a$; red dashed: number of groups.
@@ -396,7 +405,9 @@ groups_df <- data.frame(quantity = factor("posterior~mean~of~M[a]", levels = lev
 p <- ggplot(long, aes(x, value, colour = zeta_label, shape = start, group = zeta_label)) +
   geom_hline(data = groups_df, aes(yintercept = value), colour = "red", linetype = "dashed", linewidth = 0.3) +
   geom_point(position = position_jitterdodge(jitter.width = 0.15, dodge.width = 0.75), size = 1.2) +
-  scale_colour_manual(values = c("zeta = 0.1" = "#c6dbef", "zeta = 0.5" = "#6baed6", "zeta = 1" = "#08519c")) +
+  scale_colour_manual(values = c("zeta = 0.1" = "#c6dbef", "zeta = 0.5" = "#6baed6", "zeta = 1" = "#08519c"),
+                      labels = greek) +
+  scale_x_discrete(labels = greek) +
   scale_shape_manual(values = c("start on 1 cluster" = 16, "start on 10 clusters" = 4)) +
   facet_grid(quantity ~ family, scales = "free", space = "free_x", switch = "y",
              labeller = labeller(quantity = label_parsed)) +
@@ -522,12 +533,14 @@ start_levels <- c("start on 1 cluster", "start on 10 clusters")
 p_w1 <- ggplot(trace_df, aes(iteration, W1, colour = start, group = chain)) +
   geom_line(linewidth = 0.15, alpha = 0.6) +
   scale_colour_manual(values = setNames(unname(start_colours), start_levels)) +
-  facet_wrap(~ prior, nrow = 1, scales = "free_x") +
+  facet_wrap(~ prior, nrow = 1, scales = "free_x",
+             labeller = as_labeller(c("Dir(1)" = "Dir(1)", "JDir(7, 3, 2)" = "JD(7, 3) (r = 2)"))) +
   labs(x = NULL, y = expression(W[1]), colour = NULL)
 p_Ma <- ggplot(trace_df, aes(iteration, M_a, colour = start, group = chain)) +
   geom_step(linewidth = 0.15, alpha = 0.6) +
   scale_colour_manual(values = setNames(unname(start_colours), start_levels)) +
-  facet_wrap(~ prior, nrow = 1, scales = "free_x") +
+  facet_wrap(~ prior, nrow = 1, scales = "free_x",
+             labeller = as_labeller(c("Dir(1)" = "Dir(1)", "JDir(7, 3, 2)" = "JD(7, 3) (r = 2)"))) +
   labs(x = "iteration after burn-in", y = expression(M[a]), colour = NULL)
 p <- (p_w1 / p_Ma) + plot_layout(guides = "collect") & theme(legend.position = "bottom")
 ggsave(file.path(figures_dir, "figS_traces_ecoli.pdf"), p, width = 10, height = 5.5, device = cairo_pdf)
@@ -566,7 +579,7 @@ halves_ecoli <- read_halves(ecoli_design, function(i) ecoli_counts)
 ```{r second-half-compare}
 #| fig-width: 12
 #| fig-height: 4.5
-# 6.3: per dataset (mean over the two chains), against Dir(1)
+# 5.1: per dataset (mean over the two chains), against Dir(1)
 per_dataset <- halves_fixedM |>
   group_by(shape, profile, separation, rep, prior) |>
   summarise(n_chains = n(), w1_all = mean(w1_all), w1_half = mean(w1_half), .groups = "drop") |>
@@ -577,7 +590,7 @@ names(reference)[5:6] <- c("w1_all_ref", "w1_half_ref")
 compare_fixedM <- merge(per_dataset[per_dataset$prior != "Dir(1)", ], reference,
                         by = c("shape", "profile", "separation", "rep"))
 
-# 6.4: per dataset, against Dir(a)
+# 5.2: per dataset, against Dir(a)
 per_dataset <- halves_varM |>
   group_by(shape, profile, separation, rep, prior, a, gamma) |>
   summarise(n_chains = n(), w1_all = mean(w1_all), w1_half = mean(w1_half), .groups = "drop") |>
@@ -588,7 +601,7 @@ names(reference)[6:7] <- c("w1_all_ref", "w1_half_ref")
 compare_varM <- merge(per_dataset[per_dataset$gamma > 0, ], reference,
                       by = c("shape", "profile", "separation", "rep", "a"))
 
-# 6.5: per matched chain pair, against Dir(1)
+# 5.3: per matched chain pair, against Dir(1)
 chains <- halves_ecoli[, c("prior", "gamma", "zeta", "chain", "w1_all", "w1_half")]
 reference <- chains[chains$prior == "Dir(1)", c("zeta", "chain", "w1_all", "w1_half")]
 names(reference)[3:4] <- c("w1_all_ref", "w1_half_ref")
@@ -624,7 +637,7 @@ p
 ```
 
 ```{r second-half-varM-cells}
-# 6.4 by concentration and separation: median relative reduction from all stored draws and from the second half
+# 5.2 by concentration and separation: median relative reduction from all stored draws and from the second half
 compare_varM$relative_all <- 100 * (compare_varM$w1_all_ref - compare_varM$w1_all) / compare_varM$w1_all_ref
 compare_varM$relative_half <- 100 * (compare_varM$w1_half_ref - compare_varM$w1_half) / compare_varM$w1_half_ref
 compare_varM |>

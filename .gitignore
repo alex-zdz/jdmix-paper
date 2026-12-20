@@ -9,3 +9,5 @@ analysis/**/results/
 *_cache/
 *_files/
 *.html
+.DS_Store
+*.zip
